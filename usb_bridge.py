@@ -48,6 +48,19 @@ async def _open_usbmux():
     return await asyncio.open_connection(USBMUXD_HOST, USBMUXD_PORT)
 
 
+# Apple's USB product IDs for iPhones (0x12a8 is every iPhone since the 5s). An iPhone plugged in to
+# charge or sync shows up in Apple's USB service just like an iPad, and must not count as the iPad
+# (it would turn the iPad's virtual screen on). Modern iPads are 0x12ab.
+IPHONE_PRODUCT_IDS = {0x12a8, 0x12a0, 0x1297, 0x1294, 0x1292, 0x1290}
+
+
+def is_iphone(props):
+    try:
+        return int(props.get("ProductID", 0)) in IPHONE_PRODUCT_IDS
+    except (TypeError, ValueError):
+        return False
+
+
 async def list_usb_devices():
     reader, writer = await _open_usbmux()
     try:
@@ -57,7 +70,7 @@ async def list_usb_devices():
     out = []
     for d in reply.get("DeviceList", []):
         props = d.get("Properties", {})
-        if props.get("ConnectionType") == "USB":
+        if props.get("ConnectionType") == "USB" and not is_iphone(props):
             out.append((d.get("DeviceID", props.get("DeviceID")), props.get("SerialNumber", "?")))
     return out
 
