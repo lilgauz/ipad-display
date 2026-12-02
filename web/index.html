@@ -1266,8 +1266,9 @@
     cursorEl.style.width = 14 * cs + 'px'; cursorEl.style.height = 22 * cs + 'px';
     drawCursor();
   }
+  let cursorInPicture = false;     // the PC paints its pointer into the picture itself
   function drawCursor() {
-    cursorEl.style.display = cursor.v && img.w ? 'block' : 'none';
+    cursorEl.style.display = cursor.v && img.w && !cursorInPicture ? 'block' : 'none';
     cursorEl.style.transform = `translate(${fit.x + cursor.x * fit.w / img.w}px, ${fit.y + cursor.y * fit.h / img.h}px)`;
   }
   addEventListener('resize', layout);
@@ -1351,7 +1352,9 @@
         } else if (m.type === 'pong') {
           hudRtt = Math.round(performance.now() - m.c); drawHud();
         } else if (m.type === 'cursor') {
-          if (!touchActive) { cursor = { x: m.x, y: m.y, v: m.v }; drawCursor(); followPointer(); }
+          cursorInPicture = !!m.inpic;
+          if (touchActive) drawCursor();
+          else { cursor = { x: m.x, y: m.y, v: m.v }; drawCursor(); followPointer(); }
         }
         return;
       }

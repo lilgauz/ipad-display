@@ -410,6 +410,12 @@ class _Grabber(threading.Thread):
         self.gap = GRAB_GAP        # shortest time between grabs (the fastest viewer's frame rate)
         self.dirty = None          # dxdirty.DirtyGrab: copies only what changed into one frame
         self.hist = []             # (frame number, changed rects or None for all) of recent frames
+        self.origin = None         # the screen's top-left on the desktop (for spotting a painted-in pointer)
+
+    @property
+    def cursor_in_frame(self):
+        d = self.dirty
+        return bool(d is not None and d.cursor_in_frame)
 
     def _start_dirty(self):
         try:
@@ -424,6 +430,7 @@ class _Grabber(threading.Thread):
     def _grab_dirty(self):
         """(frame, rects) from the changed-parts grabber, (None, None) if nothing new."""
         try:
+            self.dirty.origin = self.origin
             rects = self.dirty.grab()
         except dxdirty.ScreenChanged:
             raise
@@ -706,6 +713,7 @@ class Session:
                 self.grab = _grabber_get((d, o), lambda: dxcam.create(
                     device_idx=d, output_idx=o, output_color="BGRA", processor_backend="numpy"))
             self.grab_seq, self.grab_cap = self.grab.seq, self.grab.cap_total
+            self.grab.origin = (self.mon["left"], self.mon["top"])
             self.grab.gap = min(self.grab.gap, 1.0 / self.max_fps - 0.002)
             if self.backend != "GPU" and self.dx_said is not None:
                 print("GPU capture is back on.")
@@ -1901,11 +1909,17 @@ def make_app(cfg):
                     cx = (cur[0] - sess.mon["left"]) * sess.scale
                     cy = (cur[1] - sess.mon["top"]) * sess.scale
                     vis = 0 <= cx < dims[0] and 0 <= cy < dims[1]
-                    c = (round(cx), round(cy), vis)
+                    # Windows already paints the pointer into this screen's picture: don't draw a second.
+                    inpic = sess.grab is not None and sess.grab.cursor_in_frame
+                    c = (round(cx), round(cy), vis, inpic)
                     if c != last_cursor:
+                        if last_cursor is not None and inpic != last_cursor[3]:
+                            print("[cursor] Windows " + ("paints the pointer into the iPad's picture, so the iPad "
+                                  "won't draw its own." if inpic else "sends the pointer separately again; the "
+                                  "iPad draws it."), flush=True)
                         last_cursor = c
                         await ws.send_str(json.dumps({"type": "cursor", "x": c[0],
-                                                      "y": c[1], "v": vis}))
+                                                      "y": c[1], "v": vis, "inpic": inpic}))
                 if packet is None and time.perf_counter() - state.get("last_tx", 0) > 1.5:
                     # Keep-alive so the iPad can tell a still screen from a dead link.
                     await ws.send_str('{"type":"ping"}')
