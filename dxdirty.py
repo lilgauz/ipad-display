@@ -26,6 +26,14 @@ ENABLED = os.environ.get("IPD_DIRTY", "1") != "0"
 FULL_EVERY = 2.0          # seconds between whole-screen copies (a safety net)
 MAX_RECTS = 24            # more rectangles than this: copy their bounding box instead
 DXGI_ERROR_MORE_DATA = -2005270525          # 0x887A0003
+try:
+    _user32 = ctypes.WinDLL("user32")
+except (AttributeError, OSError):         # (not Windows: only for tests)
+    class _NoUser32:
+        @staticmethod
+        def GetCursorPos(_):
+            return False
+    _user32 = _NoUser32()
 
 
 class RECT(ctypes.Structure):
@@ -110,6 +118,31 @@ class DirtyGrab:
         self._rbuf = (RECT * 64)()
         self._mbuf = (MOVE_RECT * 32)()
         self.stats = {"frames": 0, "pointer_only": 0, "full": 0, "px": 0}
+        # Is Windows drawing the mouse pointer into this screen's picture? Usually it doesn't:
+        # the pointer travels on its own and the iPad draws it. A virtual display without
+        # "hardware cursor" support gets the pointer painted in, and then the iPad must not
+        # draw a second one. Evidence: a pointer move with no new picture means the pointer is
+        # separate; a pointer move whose only change is a small box at the pointer means it's
+        # painted in. The score moves a step at a time so one odd frame can't flip it.
+        self.origin = None          # the screen's top-left on the desktop (set by the caller)
+        self._pt = wintypes.POINT()
+        self._last_pt = None
+        self._sw_score = 0
+        self.cursor_in_frame = False
+
+    def _pointer(self):
+        """The pointer's position on this screen, or None if it's elsewhere or unknown."""
+        if self.origin is None or not _user32.GetCursorPos(ctypes.byref(self._pt)):
+            return None
+        x, y = self._pt.x - self.origin[0], self._pt.y - self.origin[1]
+        return (x, y) if 0 <= x < self.w and 0 <= y < self.h else None
+
+    def _evidence(self, painted):
+        self._sw_score = max(-6, min(6, self._sw_score + (1 if painted else -2)))
+        if self._sw_score >= 3:
+            self.cursor_in_frame = True
+        elif self._sw_score <= -3:
+            self.cursor_in_frame = False
 
     # ---- the metadata Windows keeps for the frame being held
     def _call(self, fn, buf_attr, item):
@@ -147,12 +180,22 @@ class DirtyGrab:
         dup = self.dup = cam._duplicator
         now = time.perf_counter()
         full = now >= self.next_full
+        pt = self._pointer()
+        moved = pt is not None and self._last_pt is not None and pt != self._last_pt
+        self._last_pt = pt
         try:
             if not full and int(dup.accumulated_frames) == 0:
                 self.stats["pointer_only"] += 1    # only the pointer moved: the picture is the same
+                if moved:
+                    self._evidence(False)
                 dup.release_frame()
                 return None
             rects = None if full else self.changed_rects()
+            if moved and rects:
+                small = sum((r - l) * (b - t) for l, t, r, b in rects) <= 2 * 160 * 160
+                near = any(l - 8 <= pt[0] <= r + 8 and t - 8 <= pt[1] <= b + 8 for l, t, r, b in rects)
+                if small and near:
+                    self._evidence(True)
             if rects is None:
                 rects, full = [(0, 0, self.w, self.h)], True
             rects = merge(rects, self.w, self.h)
