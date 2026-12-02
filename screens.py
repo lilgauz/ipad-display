@@ -105,7 +105,7 @@ def _paths():
         user32.DisplayConfigGetDeviceInfo(ctypes.byref(sn))
         user32.DisplayConfigGetDeviceInfo(ctypes.byref(tn))
         r = p.tgt.refresh
-        out.append({"gdi": sn.gdi, "name": tn.name, "tech": p.tgt.tech,
+        out.append({"gdi": sn.gdi, "name": tn.name.strip(), "tech": p.tgt.tech,
                     "hz": round(r.num / r.den, 2) if r.den else None})
     return out
 

@@ -516,7 +516,9 @@ def section_bench(scr, quick):
                        enc_p95_ms=round(pct(times[5:], 95), 2))
             say(f"  Video encode ({enc.name}): {out['enc_ms']} ms a frame (p95 {out['enc_p95_ms']})")
             result("hardware video encoder", enc.name.endswith(("nvenc", "amf", "qsv")), enc.name)
-            result("video encode fits in a 60 fps frame", out["enc_p95_ms"] < 8, f"p95 {out['enc_p95_ms']} ms")
+            # A frame lasts 16.7 ms at 60 Hz and capture takes ~3 ms with dirty rects, so 12 ms still keeps up.
+            result("video encode fits in a 60 fps frame", out["enc_p95_ms"] < 12,
+                   f"p95 {out['enc_p95_ms']} ms (needs under 12)")
         except Exception as e:
             result("video encoder", False, str(e))
     finally:
@@ -569,7 +571,12 @@ def summarize_stream(r, seconds):
             "gap_p99_ms": round(pct(gaps, 99), 1) if gaps else None,
             "gap_max_ms": round(max(gaps), 1) if gaps else None,
             "gap_max_at_s": r["gap_at"][gaps.index(max(gaps))] if gaps and r.get("gap_at") else None,
-            "stutters_over_50ms": sum(1 for g in gaps if g > 50),
+            # The first second after connecting includes opening the video encoder (a one-time pause
+            # when the picture starts), so stutters are only counted after it; it's reported apart.
+            "stutters_over_50ms": sum(1 for g, at in zip(gaps, r.get("gap_at") or [1.0] * len(gaps))
+                                      if g > 50 and at >= 1.0),
+            "first_second_max_ms": round(max([g for g, at in zip(gaps, r.get("gap_at") or []) if at < 1.0],
+                                             default=0), 1),
             "host_capture_ms": avg("cap"), "host_work_ms": avg("work"), "host_encode_ms": avg("enc"),
             "host_screen_fps": avg("screen"), "backend": sp[-1].get("backend") if sp else None,
             "encoder": sp[-1].get("encoder") if sp else None,
@@ -612,9 +619,12 @@ def section_stream(base, proc, scr, seconds):
     d = moving.get("drawn_fps")
     result("stream keeps up with motion", keeps_up(moving["fps"], d),
            f"{moving['fps']} fps" + (f" (the test window drew {d:.0f})" if d else ""))
-    result("no stutters (gaps over 50 ms)", moving["stutters_over_50ms"] == 0,
+    result("no stutters (gaps over 50 ms, after the first second)", moving["stutters_over_50ms"] == 0,
            f"{moving['stutters_over_50ms']} in {seconds} s, worst {moving['gap_max_ms']} ms"
            + (f" at {moving['gap_max_at_s']} s" if moving.get("gap_max_at_s") is not None else ""))
+    if moving.get("first_second_max_ms"):
+        say(f"  Picture start: the longest pause in the first second was {moving['first_second_max_ms']} ms "
+            "(opening the video encoder; it happens once per connection)")
     if moving.get("host_vram_mb") is not None:
         # Each picture stream that's moving has its own video encoder. When the
         # iPad stays connected during the test, there are two (the iPad's and
