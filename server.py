@@ -2200,6 +2200,21 @@ def main():
             print("      so the iPad's virtual screen turns on")
             print("      when the iPad is plugged in and off when it's unplugged.")
 
+    elif IS_WINDOWS and not args.keep_screen:
+        if ready:
+            res = None
+            if DECK.active().get("screen", True):
+                print("\n Turning on the iPad's virtual screen (it turns off when you close this window)...")
+                res = vdd.turn_on(lambda: len(list_monitors()))
+            if res == "failed":
+                print("   It didn't appear. Check C:\\Program Files\\iPad Display\\vdd.log, or turn it on in Device Manager.")
+        else:
+            print("\n Tip: run display-setup.bat (again if you ran it before 2026-11-24),")
+            print("      so the iPad's virtual screen turns on")
+            print("      with this window and off when you close it.")
+    if IS_WINDOWS and not args.keep_screen:
+        # In both modes, unplugging the iPad over USB-C turns its screen off and plugging it in
+        # turns it back on (before, only the background/auto-start host did this).
         def on_plug(plugged):
             # Switching takes a few seconds; do it off the event loop.
             def work():
@@ -2216,18 +2231,6 @@ def main():
                     print("[screen] iPad unplugged: turning the virtual screen off.", flush=True)
                     vdd.turn_off()
             threading.Thread(target=work, daemon=True).start()
-    elif IS_WINDOWS and not args.keep_screen:
-        if ready:
-            res = None
-            if DECK.active().get("screen", True):
-                print("\n Turning on the iPad's virtual screen (it turns off when you close this window)...")
-                res = vdd.turn_on(lambda: len(list_monitors()))
-            if res == "failed":
-                print("   It didn't appear. Check C:\\Program Files\\iPad Display\\vdd.log, or turn it on in Device Manager.")
-        else:
-            print("\n Tip: run display-setup.bat (again if you ran it before 2026-11-24),")
-            print("      so the iPad's virtual screen turns on")
-            print("      with this window and off when you close it.")
     print("\n Screens found:")
     found = list_monitors()
     for m in found:
