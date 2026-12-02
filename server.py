@@ -434,12 +434,46 @@ class _Grabber(threading.Thread):
             rects = self.dirty.grab()
         except dxdirty.ScreenChanged:
             raise
-        except Exception as e:                # anything unexpected: plain dxcam grabs from now on
+        except Exception as e:
+            if type(e).__name__ == "COMError":
+                raise                         # a DXGI error: run() reconnects to the screen and carries on
+            # anything else unexpected: plain dxcam grabs from now on
             print(f"[capture] copying only what changed stopped working ({type(e).__name__}: {e}); "
                   "copying the whole screen instead.", flush=True)
             self.dirty = None
             return None, None
         return (None, None) if rects is None else (self.dirty.frame, rects)
+
+    def _recover(self, e):
+        """After a DXGI error, rebuild this screen's duplicator in place (dxcam's own
+        recovery) instead of giving up: giving up drops every viewer to GDI capture,
+        which takes 45 ms to 2 s a frame on the iPad's virtual screen. Up to 5 times in
+        30 s; past that (or if the screen itself changed) the error goes to the viewers."""
+        if isinstance(e, dxdirty.ScreenChanged) or self.stopping:
+            return False
+        now = time.monotonic()
+        self._recoveries = [t for t in getattr(self, "_recoveries", []) if now - t < 30] + [now]
+        fix = getattr(self.cam, "_recover_output", None)
+        if fix is None or len(self._recoveries) > 5:
+            return False
+        w, h = int(self.cam.width), int(self.cam.height)
+        t0 = time.perf_counter()
+        try:
+            time.sleep(0.02)
+            fix()
+            if (int(self.cam.width), int(self.cam.height)) != (w, h):
+                return False                  # the screen changed size: the viewers reopen it
+            try:
+                self.dirty = dxdirty.DirtyGrab(self.cam) if dxdirty.ENABLED else None
+            except dxdirty.Unsupported:
+                self.dirty = None             # plain dxcam grabs still work
+        except Exception as e2:
+            print(f"[capture] GPU capture error ({e}); reconnecting failed ({e2}).", flush=True)
+            self.dirty = None
+            return False
+        print(f"[capture] GPU capture error ({type(e).__name__} {getattr(e, 'hresult', '') or (e.args[:1] if e.args else '')}); "
+              f"reconnected in {(time.perf_counter() - t0) * 1000:.0f} ms.", flush=True)
+        return True
 
     def run(self):
         nxt = 0.0
@@ -463,6 +497,8 @@ class _Grabber(threading.Thread):
                     else:
                         f = self.cam.grab(new_frame_only=True)
                 except Exception as e:      # display mode changed, driver reset, ...
+                    if self._recover(e):
+                        continue
                     with self.cond:
                         self.err = e
                         self.cond.notify_all()
