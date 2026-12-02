@@ -13,7 +13,7 @@ if not exist ".venv\Scripts\python.exe" (
   exit /b 1
 )
 rem Get the newest checker (keeps the one here if there's no internet).
-powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest 'https://raw.githubusercontent.com/jai-kandula/ipad-display-usbc/main/gpucheck.py' -OutFile 'gpucheck.py.new' -UseBasicParsing; Move-Item -Force 'gpucheck.py.new' 'gpucheck.py' } catch { Remove-Item 'gpucheck.py.new' -ErrorAction SilentlyContinue }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest 'https://raw.githubusercontent.com/lilgauz/ipad-display/main/gpucheck.py' -OutFile 'gpucheck.py.new' -UseBasicParsing; Move-Item -Force 'gpucheck.py.new' 'gpucheck.py' } catch { Remove-Item 'gpucheck.py.new' -ErrorAction SilentlyContinue }"
 if not exist "gpucheck.py" (
   echo Couldn't download the checker. Check the internet and try again.
   pause

@@ -28,7 +28,7 @@ Download the Windows installer from **https://github.com/nab138/iloader/releases
 > Why not Sideloadly? Since October 2026 Apple rejects Sideloadly's free sign-in with error **-80046**. iLoader signs in a way Apple still accepts.
 
 ### 3. Download the app
-Open **https://github.com/jai-kandula/ipad-display-usbc/releases** and find **"iPad Display app (latest build)"**. Download **`IPadDisplay.ipa`**.
+Open **https://github.com/lilgauz/ipad-display/releases** and find **"iPad Display app (latest build)"**. Download **`IPadDisplay.ipa`**.
 
 ### 4. Install the app on the iPad
 1. Plug the iPad into the laptop and unlock it. If it asks **"Trust This Computer?"**, tap **Trust** and enter your passcode.
