@@ -15,6 +15,7 @@ DEFAULT = {
     "ha_url": "",                 # Home Assistant, e.g. http://homeassistant.local:8123
     "ha_token": "",               # a long-lived access token from your HA profile page
     "wifi_plain": True,           # also answer on the unencrypted Wi-Fi address
+    "medal_hotkey": "",           # Medal's "save clip" shortcut, e.g. f8 (Medal > Settings > Hotkeys)
     "twitch_channel": "",         # whose Twitch chat the chat tile shows (read-only, no login)
 }
 SECRET = {"ha_token"}

@@ -19,6 +19,23 @@ If these folders exist, their clips show up with nothing to set up:
 If an app saves somewhere else (check its settings), add that folder as
 shown below.
 
+## Medal: watch clips and take clips at once
+
+Medal's clip folder is read from Medal's own settings (and the usual folders
+above). Keep **Clips** open on the iPad while you play: the list refreshes
+every few seconds, so a new clip appears by itself.
+
+To take a clip from the iPad, open Settings > Buttons > Medal and type (or
+**Record keys**) the shortcut from Medal > Settings > Hotkeys > Save clip.
+Then use **Save clip** at the top of Clips, or add a **Medal clip** button in
+the button editor. It presses that shortcut on the PC; nothing else runs.
+
+## Hotkey buttons
+
+A **Keys** button in the button editor presses any combination on the PC. Tap
+**Record keys** and press the combination on a keyboard attached to the iPad,
+or type it (like `ctrl+shift+m`, `alt+f10`, `f13`).
+
 ## Adding any app: a folder
 
 Add the app to `settings.json` next to start.bat (create the file if it

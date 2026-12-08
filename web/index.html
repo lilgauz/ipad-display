@@ -694,6 +694,12 @@
             <div class="note" id="obs-msg"></div>
           </div>
           <div class="sblock">
+            <div class="srow" style="padding:0;min-height:0"><span class="tile t-red"><svg class="ic"><use href="#i-clip"/></svg></span><span class="stx">Medal<small>The Medal clip button presses this shortcut on the PC. Use the one in Medal &gt; Settings &gt; Hotkeys (Save clip), like f8 or alt+f10. Your Medal clips show up in Clips by themselves</small></span></div>
+            <input id="medal-key" placeholder="Medal's clip hotkey, e.g. f8" style="margin-top:10px" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <div class="seg" style="margin-top:8px"><button id="medal-rec">Record keys</button><button id="medal-save">Save</button></div>
+            <div class="note" id="medal-msg"></div>
+          </div>
+          <div class="sblock">
             <div class="srow" style="padding:0;min-height:0"><span class="tile t-violet"><svg class="ic"><use href="#i-chat"/></svg></span><span class="stx">Twitch chat<small>The Twitch chat tile shows this channel's chat. Read-only, so no login; the iPad reads it straight from Twitch and the PC does nothing</small></span></div>
             <input id="tw-ch" placeholder="Your channel name" style="margin-top:10px" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
             <div class="seg" style="margin-top:8px"><button id="tw-save">Save</button></div>
@@ -865,7 +871,7 @@
   </div>
 </div></div>
 <div id="clips"><div class="cx">
-  <div class="chead"><h2>Clips</h2><input id="cl-q" placeholder="Search" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div class="chead"><h2>Clips</h2><button id="cl-take" style="width:auto;height:40px;border-radius:20px;padding:0 16px;margin:0"><svg class="ic"><use href="#i-clip"/></svg>Save clip</button><input id="cl-q" placeholder="Search" autocomplete="off" autocapitalize="off" spellcheck="false">
     <button id="cl-close" aria-label="Close"><svg class="ic"><use href="#i-close"/></svg></button></div>
   <div class="chips" id="cl-src"></div>
   <div id="cl-grid"></div>
@@ -888,9 +894,10 @@
     <label>When tapped</label>
     <div class="seg" id="eb-type">
       <button data-t="keys"><svg class="ic"><use href="#i-keyboard"/></svg>Keys</button><button data-t="text"><svg class="ic"><use href="#i-text"/></svg>Text</button><button data-t="open"><svg class="ic"><use href="#i-launch"/></svg>Open</button>
-      <button data-t="profile"><svg class="ic"><use href="#i-swap"/></svg>Profile</button><button data-t="ha"><svg class="ic"><use href="#i-home"/></svg>Smart home</button><button data-t="obs"><svg class="ic"><use href="#i-broadcast"/></svg>OBS</button><button data-t="dev"><svg class="ic"><use href="#i-text"/></svg>Task</button><button data-t="mc"><svg class="ic"><use href="#i-grid"/></svg>Server</button><button data-t="steps"><svg class="ic"><use href="#i-bolt"/></svg>Macro</button><button data-t="tile"><svg class="ic"><use href="#i-gauge"/></svg>Live tile</button>
+      <button data-t="profile"><svg class="ic"><use href="#i-swap"/></svg>Profile</button><button data-t="ha"><svg class="ic"><use href="#i-home"/></svg>Smart home</button><button data-t="obs"><svg class="ic"><use href="#i-broadcast"/></svg>OBS</button><button data-t="dev"><svg class="ic"><use href="#i-text"/></svg>Task</button><button data-t="mc"><svg class="ic"><use href="#i-grid"/></svg>Server</button><button data-t="steps"><svg class="ic"><use href="#i-bolt"/></svg>Macro</button><button data-t="medal"><svg class="ic"><use href="#i-clip"/></svg>Medal clip</button><button data-t="tile"><svg class="ic"><use href="#i-gauge"/></svg>Live tile</button>
     </div>
     <div class="chips" id="eb-tile"></div>
+    <div class="seg" id="eb-recrow" style="display:none"><button type="button" id="eb-rec">Record keys</button></div>
     <input id="eb-value" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
     <select id="eb-prof"></select>
     <select id="eb-dev"></select>
@@ -1959,11 +1966,30 @@
     return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago`
       : s < 86400 * 30 ? `${Math.round(s / 86400)} days ago` : new Date(iso).toLocaleDateString();
   }
+  let clipPoll = 0;
+  async function pollClips() {                       // while Clips is open, pick up new clips (a Medal clip shows up a few seconds after you take it)
+    if (!$('clips').classList.contains('open')) { clipPoll = 0; return; }
+    try {
+      const d = await (await fetch(`/api/clips?${pinQ()}&fresh=1`)).json();
+      const known = new Set(clipData ? clipData.clips.map(c => c.id) : []);
+      if (d.clips.some(c => !known.has(c.id)) || d.clips.length !== (clipData ? clipData.clips.length : 0)) { clipData = d; renderClips(); }
+    } catch (e) {}
+    clipPoll = setTimeout(pollClips, 5000);
+  }
+  async function takeClip() {
+    try {
+      const p = await api('settings'); 
+      if (!p.medal_hotkey) { toast('Set the Medal hotkey in Settings > Buttons first'); return; }
+      await api('deck/medal', 'POST', {}); toast('Clip requested. It appears here in a few seconds');
+    } catch (e) { toast(e.message); }
+  }
+  $('cl-take').addEventListener('click', takeClip);
   async function openClips(fresh) {
     closeMenu(); $('clips').classList.add('open'); $('cl-msg').textContent = 'Looking for clips…';
     try { clipData = await (await fetch(`/api/clips?${pinQ()}${fresh ? '&fresh=1' : ''}`)).json(); }
     catch (e) { $('cl-msg').textContent = 'Can\'t reach the PC.'; return; }
     renderClips();
+    clearTimeout(clipPoll); clipPoll = setTimeout(pollClips, 5000);
   }
   const thumbSeen = new IntersectionObserver(entries => entries.forEach(en => {
     if (!en.isIntersecting) return;
@@ -2765,7 +2791,7 @@
 
   $('m-clips').addEventListener('click', () => openClips(false));
   $('d-clips').addEventListener('click', () => openClips(false));
-  $('cl-close').addEventListener('click', () => { closePlayer(); $('clips').classList.remove('open'); });
+  $('cl-close').addEventListener('click', () => { clearTimeout(clipPoll); closePlayer(); $('clips').classList.remove('open'); });
   $('cl-back').addEventListener('click', closePlayer);
   $('cl-pc').addEventListener('click', () => { closePlayer(); clipAction('play'); });
   $('cl-show').addEventListener('click', () => clipAction('reveal'));
@@ -3368,6 +3394,7 @@
     text: 'Typed into whatever window is in front on the PC.',
     open: 'An app, file, folder or link: obs64.exe, C:\\Games\\game.exe, https://…, discord://, steam://',
     profile: 'Switch to another profile.',
+    medal: 'Saves a Medal clip: presses Medal\'s clip hotkey, which you set in Settings > Buttons > Medal. Works while a game is running and Clips is open.',
   };
   HINTS.ha = 'Pick a light, scene, script or switch. Tapping toggles it (scenes and scripts run). Set up Home Assistant in Settings > Buttons first.';
   HINTS.steps = 'Runs each step in order. Use Wait between steps that need a moment, like an app opening.';
@@ -3389,7 +3416,7 @@
     cal: 'What\'s next on your calendar and when. Add your calendar in School > Calendar.',
   };
   const PLACE = { keys: 'ctrl+shift+m', text: 'gg wp', open: 'obs64.exe', profile: '', mc: 'say Server restarting in 5 minutes' };
-  const TYPES = ['tile', 'steps', 'ha', 'obs', 'dev', 'mc', 'keys', 'text', 'open', 'profile'];
+  const TYPES = ['tile', 'medal', 'steps', 'ha', 'obs', 'dev', 'mc', 'keys', 'text', 'open', 'profile'];
   const STEP_TYPES = { keys: 'Press keys', text: 'Type text', open: 'Open', wait: 'Wait (ms)', ha: 'Smart home', obs: 'OBS', mc: 'Server command', study: 'Focus timer', capture: 'Screenshot', profile: 'Profile' };
   const OBS_DO = { stream: ['Go live / end', 'broadcast', 'Go live'], record: ['Record', 'record', 'Record'],
     pause: ['Pause recording', 'pause', 'Pause rec'], replay: ['Save replay', 'clip', 'Save replay'],
@@ -3515,6 +3542,7 @@
     $('eb-value').style.display = ['keys', 'text', 'open', 'mc'].includes(eb.type) ? '' : 'none';
     $('eb-dev').style.display = eb.type === 'dev' ? '' : 'none';
     if (eb.type === 'dev') fillDevSelect();
+    $('eb-recrow').style.display = eb.type === 'keys' ? '' : 'none';
     $('eb-prof').style.display = eb.type === 'profile' ? '' : 'none';
     $('eb-ha').style.display = eb.type === 'ha' ? '' : 'none';
     $('eb-steps').style.display = eb.type === 'steps' ? '' : 'none';
@@ -3566,10 +3594,11 @@
       if (need && !n) { $('eb-err').textContent = need === 'scene' ? 'Type the scene to switch to.' : 'Type the sound source to mute.'; return; }
       v = need ? { do: eb.obs.do, [need]: n } : { do: eb.obs.do };
     } else v = $('eb-value').value.trim();
+    if (eb.type === 'medal') v = 'clip';
     if (!v || (Array.isArray(v) && !v.length)) { $('eb-err').textContent = 'Fill in what the button does.'; return; }
     const fallback = eb.type === 'steps' ? 'Macro' : eb.type === 'ha' ? (v.entity || v.service) : eb.type === 'tile' ? TILE_KINDS[v][0]
       : eb.type === 'obs' ? (v.scene || (v.input ? `Mute ${v.input}` : OBS_DO[v.do][2])) : eb.type === 'dev' ? v.task : v;
-    const b = { label: $('eb-label').value.trim() || fallback, icon: eb.icon || 'i:star', [eb.type]: v };
+    const b = { label: $('eb-label').value.trim() || (eb.type === 'medal' ? 'Medal clip' : fallback), icon: eb.icon || 'i:star', [eb.type]: v };
     if (eb.size) { const [w, h] = eb.size.split('x').map(Number); b.w = w; b.h = h; }
     const data = clone(profiles), q = data.profiles.find(x => x.name === eb.name);
     if (eb.i >= 0) q.buttons[eb.i] = b; else q.buttons.push(b);
@@ -3746,6 +3775,7 @@
     if (hostSet) $('ha-token').placeholder = hostSet.ha_token ? 'Token saved (type a new one to change it)' : 'Long-lived access token';
     if (hostSet && document.activeElement !== $('obs-url')) $('obs-url').value = hostSet.obs_url || '';
     if (hostSet) $('obs-pw').placeholder = hostSet.obs_password ? 'Password saved (type a new one to change it)' : 'Server password';
+    if (hostSet && document.activeElement !== $('medal-key')) $('medal-key').value = hostSet.medal_hotkey || '';
     if (hostSet && document.activeElement !== $('tw-ch')) $('tw-ch').value = hostSet.twitch_channel || '';
   });
   $('obs-save').addEventListener('click', async () => {
@@ -3758,6 +3788,32 @@
       await api('obs', 'POST');
       $('obs-msg').textContent = 'Connected to OBS. Add OBS buttons, or the OBS tile, in the button editor.';
     } catch (e) { $('obs-msg').textContent = e.message; }
+  });
+  // record a key combination from the iPad's keyboard (any keyboard attached to it)
+  const CODE_KEY = { Space: 'space', Enter: 'enter', Escape: 'esc', Tab: 'tab', Backspace: 'backspace', Delete: 'delete', Insert: 'insert',
+    Home: 'home', End: 'end', PageUp: 'pgup', PageDown: 'pgdn', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+    PrintScreen: 'printscreen', Pause: 'pause', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'",
+    Comma: ',', Period: '.', Slash: '/', Backslash: '\\', Backquote: '`' };
+  function recordKeys(btn, into) {
+    const was = btn.textContent; btn.textContent = 'Press the keys…';
+    const done = () => { btn.textContent = was; removeEventListener('keydown', on, true); };
+    const on = e => {
+      e.preventDefault(); e.stopPropagation();
+      if (/^(Control|Shift|Alt|Meta)(Left|Right)$/.test(e.code)) return;       // wait for the real key
+      let k = CODE_KEY[e.code] || (/^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : /^Digit\d$/.test(e.code) ? e.code[5]
+        : /^F\d{1,2}$/.test(e.code) ? e.code.toLowerCase() : /^Numpad\d$/.test(e.code) ? 'num' + e.code[6] : '');
+      if (!k) return;
+      into.value = [e.ctrlKey && 'ctrl', e.shiftKey && 'shift', e.altKey && 'alt', e.metaKey && 'win', k].filter(Boolean).join('+');
+      done();
+    };
+    addEventListener('keydown', on, true); setTimeout(done, 8000);
+  }
+  $('eb-rec').addEventListener('click', () => recordKeys($('eb-rec'), $('eb-value')));
+  $('medal-rec').addEventListener('click', () => recordKeys($('medal-rec'), $('medal-key')));
+  $('medal-save').addEventListener('click', async () => {
+    try { await putHostSettings({ medal_hotkey: $('medal-key').value.trim() });
+      $('medal-msg').textContent = hostSet.medal_hotkey ? 'Saved. Add a Medal clip button in the button editor, or use the button in Clips.' : 'Cleared.';
+    } catch (e) { $('medal-msg').textContent = e.message; }
   });
   $('tw-save').addEventListener('click', async () => {
     try {

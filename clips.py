@@ -52,9 +52,58 @@ def _id(path):
     return hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode("utf-8", "replace")).hexdigest()[:16]
 
 
+_medal = {"at": 0.0, "dirs": []}
+
+
+def medal_dirs():
+    """Medal's clip folder(s) as set in its own settings (best effort: Medal keeps
+    JSON settings under %APPDATA%\\Medal and the key names change between versions,
+    so any existing folder named by a key that mentions clips and a path is used).
+    Re-read at most once a minute."""
+    if time.time() - _medal["at"] < 60:
+        return _medal["dirs"]
+    found = []
+    base = os.path.join(os.environ.get("APPDATA", ""), "Medal")
+    for root, dirs, files in os.walk(base):
+        if root[len(base):].count(os.sep) > 2:
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in dirs if d.lower() not in ("cache", "code cache", "gpucache", "blob_storage")]
+        for n in files:
+            if not n.lower().endswith(".json"):
+                continue
+            p = os.path.join(root, n)
+            try:
+                if os.path.getsize(p) > 2_000_000:
+                    continue
+                with open(p, encoding="utf-8") as f:
+                    _walk_medal(json.load(f), "", found)
+            except (OSError, ValueError):
+                pass
+    _medal.update(at=time.time(), dirs=list(dict.fromkeys(found)))
+    return _medal["dirs"]
+
+
+def _walk_medal(node, key, out):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            _walk_medal(v, k, out)
+    elif isinstance(node, list):
+        for v in node[:50]:
+            _walk_medal(v, key, out)
+    elif isinstance(node, str) and len(node) > 3 and ":" in node[:3]:
+        k = key.lower()
+        if "clip" in k and any(w in k for w in ("path", "dir", "folder", "location")) and os.path.isdir(node):
+            out.append(node)
+
+
 def sources():
     """Every source that exists on this PC: [{name, folder | manifest, builtin}]."""
     out = []
+    have = {os.path.normcase(os.path.abspath(s["folder"])) for s in BUILTIN}
+    for d in medal_dirs():
+        if os.path.normcase(os.path.abspath(d)) not in have:
+            out.append({"name": "Medal", "folder": d, "builtin": True})
     for s in BUILTIN:
         if os.path.isdir(s["folder"]):
             out.append({**s, "builtin": True})
