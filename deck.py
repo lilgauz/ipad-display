@@ -7,6 +7,7 @@ buttons live in profiles.json next to this file and are edited from the iPad.
 
 A button runs one action:
   {"keys": "ctrl+shift+m"}       press a key combination
+  {"medal": "clip"}              save a Medal clip (presses medal_hotkey from settings)
   {"text": "gg wp"}              type text
   {"open": "obs64.exe" | "https://..." | "C:\\path\\app.exe"}   start something
   {"profile": "Gaming"}          switch profile
@@ -138,7 +139,7 @@ def save(data):
     return data
 
 
-STEP_KINDS = ("keys", "text", "open", "profile", "ha", "obs", "dev", "mc", "study", "capture", "wait")
+STEP_KINDS = ("keys", "medal", "text", "open", "profile", "ha", "obs", "dev", "mc", "study", "capture", "wait")
 STUDY_DO = ("start", "stop", "pause", "skip")
 CAPTURE_DO = ("screenshot",)
 TILES = ("cpu", "gpu", "ram", "media", "clock", "fps", "obs", "chat", "mc", "git", "study", "cal")
@@ -162,6 +163,8 @@ def _check(b, in_macro=False):
         d = b["dev"]
         if not isinstance(d, dict) or not d.get("project") or not d.get("task"):
             raise ValueError("a task button needs a project and a task")
+    if "medal" in b and b["medal"] != "clip":
+        raise ValueError("unknown Medal action")
     if "study" in b and b["study"] not in STUDY_DO:
         raise ValueError("the focus timer step must be start, stop, pause or skip")
     if "capture" in b and b["capture"] not in CAPTURE_DO:
@@ -265,6 +268,14 @@ def run(button, inp, switch_profile):
     if "capture" in button:               # a PC screenshot into the quick-capture inbox
         import capture
         capture.screenshot()
+        return
+    if "medal" in button:                 # save a Medal clip: press Medal's own hotkey
+        import hostsettings
+        combo = hostsettings.get("medal_hotkey")
+        if not combo:
+            raise ValueError("Set Medal's clip hotkey in Settings > Buttons first")
+        mods, vk = parse_keys(combo)
+        inp.combo(vk, mods)
         return
     if "mc" in button:                    # a Minecraft server console command
         import mc

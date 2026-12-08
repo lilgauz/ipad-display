@@ -1666,6 +1666,17 @@ def make_app(cfg):
             return web.json_response({"error": str(e)}, status=400)
         return web.json_response({"ok": True, "profiles": data})
 
+    async def medal_clip(request):
+        """Save a Medal clip now (presses Medal's hotkey from settings)."""
+        if not authorized(request):
+            return web.json_response({"error": "bad pin"}, status=403)
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, lambda: deck.run({"medal": "clip"}, INPUT, lambda n: None))
+        except Exception as e:
+            return web.json_response({"error": str(e)}, status=400)
+        return web.json_response({"ok": True})
+
     async def audio_handler(request):
         """PC sound for the iPad (see pcaudio.py)."""
         if not authorized(request):
@@ -2095,6 +2106,7 @@ def make_app(cfg):
     app.router.add_get("/api/clips/thumb", clips_thumb)
     app.router.add_get("/api/clips/video", clips_video)
     app.router.add_post("/api/clips/action", clips_action)
+    app.router.add_post("/api/deck/medal", medal_clip)
     app.router.add_static("/", WEB_DIR, show_index=False)
 
     async def remember_loop(app):
