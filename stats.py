@@ -1,6 +1,7 @@
-"""Live numbers for the iPad's tiles: CPU and RAM use, the NVIDIA GPU's load
-and temperature, the CPU temperature (from LibreHardwareMonitor when it runs),
-and what's playing (title, artist, album art) from Windows' media controls.
+"""Live numbers for the iPad's tiles: CPU and RAM use, the NVIDIA GPU's load,
+CPU and GPU temperature and game FPS from the RivaTuner / MSI Afterburner pair
+(the same numbers its in-game overlay shows; NVIDIA's driver and
+LibreHardwareMonitor fill in when Afterburner isn't running), and what's playing (title, artist, album art) from Windows' media controls.
 
 Everything is read only while an iPad is showing a tile (it asks every second
 or two); a minute after the last ask the readers go quiet again."""
@@ -25,6 +26,8 @@ IDLE_AFTER = 60.0
 _lock = threading.Lock()
 data = {"cpu": {"load": None, "temp": None}, "ram": {"used": None, "total": None},
         "gpu": None, "media": None, "fps": None}
+_rt = {"cpu": None, "gpu": None, "at": 0.0}     # temperatures from Afterburner (what RivaTuner shows)
+RT_FRESH = 6.0                                   # older than this: Afterburner stopped, use the fallback
 history = {"cpu": deque(maxlen=60), "gpu": deque(maxlen=60), "fps": deque(maxlen=60)}
 _last_ask = 0.0
 _threads = {}
@@ -176,26 +179,112 @@ def _gpu_loop():
         time.sleep(2.0)
 
 
-# ---------------------------------------------------------------- CPU temperature
-def _cpu_temp_loop():
+# ---------------------------------------------------------------- temperatures (RivaTuner)
+MAHM_SIG = 0x4D41484D              # 'MAHM': MSI Afterburner's hardware monitoring shared memory
+_SRC_GPU_TEMP, _SRC_CPU_TEMP = 0x00, 0x80
+
+
+def parse_mahm(buf):
+    """CPU and GPU temperature from MSI Afterburner's shared memory: the
+    numbers RivaTuner's overlay draws (Afterburner is what feeds RivaTuner
+    its sensors). Returns {"cpu": C or None, "gpu": C or None} or None."""
+    import struct
+    if len(buf) < 32:
+        return None
+    sig, ver, hsize, n, esize = struct.unpack_from("<5I", buf, 0)
+    if sig != MAHM_SIG or esize < 1324 or hsize < 20:
+        return None
+    gpu, cpu_pkg, cpu_cores = None, None, []
+    for i in range(min(n, 512)):
+        off = hsize + i * esize
+        if off + 1324 > len(buf):
+            break
+        val, = struct.unpack_from("<f", buf, off + 1300)
+        gpu_i, src = struct.unpack_from("<2I", buf, off + 1316)
+        if not (-50.0 < val < 200.0):          # FLT_MAX means "no reading"
+            continue
+        if src == _SRC_GPU_TEMP and gpu_i == 0 and gpu is None:
+            gpu = val
+        elif src == _SRC_CPU_TEMP:
+            name = buf[off: off + 260].split(b"\0", 1)[0].decode("latin-1").strip().lower()
+            if name == "cpu temperature":    # package / hottest, when Afterburner shows one
+                cpu_pkg = val
+            else:
+                cpu_cores.append(val)         # "CPU1 temperature", "CPU2 ..."
+    cpu = cpu_pkg if cpu_pkg is not None else (max(cpu_cores) if cpu_cores else None)
+    return {"cpu": None if cpu is None else round(cpu, 1), "gpu": None if gpu is None else round(gpu, 1)}
+
+
+def _read_shared(name, head_fmt_len, size_of):
+    """Read-only view of a named shared memory block, or None if nobody made it."""
+    k32 = ctypes.windll.kernel32
+    k32.OpenFileMappingW.restype = ctypes.c_void_p
+    k32.MapViewOfFile.restype = ctypes.c_void_p
+    k32.MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t]
+    k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k32.OpenFileMappingW(0x0004, False, name)              # FILE_MAP_READ
+    if not h:
+        return None
+    try:
+        view = k32.MapViewOfFile(h, 0x0004, 0, 0, 0)
+        if not view:
+            return None
+        try:
+            head = ctypes.string_at(view, head_fmt_len)
+            return ctypes.string_at(view, min(size_of(head), 8 << 20))
+        finally:
+            k32.UnmapViewOfFile(view)
+    finally:
+        k32.CloseHandle(h)
+
+
+def _mahm_size(head):
+    import struct
+    _, _, hsize, n, esize, _, ng, gsize = struct.unpack("<8I", head)
+    return hsize + n * esize + ng * gsize
+
+
+def _lhm_cpu_temp():
     """LibreHardwareMonitor's web server (Options > Remote Web Server, port 8085)."""
     def walk(node, out):
         if node.get("Type") == "Temperature" or "°C" in str(node.get("Value", "")):
             out.append((node.get("Text", ""), node.get("Value", "")))
         for c in node.get("Children", []):
             walk(c, out)
+    with urllib.request.urlopen("http://127.0.0.1:8085/data.json", timeout=1.5) as r:
+        tree = json.load(r)
+    temps = []
+    walk(tree, temps)
+    pick = next((v for t, v in temps if "package" in t.lower() or "tctl" in t.lower()), None)
+    return float(str(pick).replace("°C", "").replace(",", ".").strip()) if pick else None
+
+
+def _cpu_temp_loop():
+    """Temperatures from Afterburner/RivaTuner every 2 s. Only when that has no
+    CPU temperature is LibreHardwareMonitor asked instead."""
+    lhm_next = 0.0
     while time.time() - _last_ask < IDLE_AFTER:
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:8085/data.json", timeout=1.5) as r:
-                tree = json.load(r)
-            temps = []
-            walk(tree, temps)
-            pick = next((v for t, v in temps if "package" in t.lower() or "tctl" in t.lower()), None)
-            if pick:
+        t = None
+        if IS_WINDOWS:
+            try:
+                buf = _read_shared("MAHMSharedMemory", 32, _mahm_size)
+                t = parse_mahm(buf) if buf else None
+            except Exception:
+                t = None
+        now = time.time()
+        with _lock:
+            if t:
+                _rt.update(cpu=t["cpu"], gpu=t["gpu"], at=now)
+            if t and t["cpu"] is not None:
+                data["cpu"]["temp"], data["cpu"]["temp_src"] = t["cpu"], "rtss"
+        if (not t or t["cpu"] is None) and now >= lhm_next:
+            try:
+                v = _lhm_cpu_temp()
                 with _lock:
-                    data["cpu"]["temp"] = float(str(pick).replace("°C", "").replace(",", ".").strip())
-        except Exception:
-            time.sleep(8.0)               # not running: look again now and then
+                    data["cpu"]["temp"], data["cpu"]["temp_src"] = v, "lhm"
+            except Exception:
+                lhm_next = now + 10.0          # not running: look again now and then
         time.sleep(2.0)
 
 
@@ -268,41 +357,33 @@ def _front_pid():
     return pid.value
 
 
+def _rtss_size(head):
+    import struct
+    _, _, esize, aoff, acount = struct.unpack("<5I", head)
+    return aoff + esize * min(acount, 256)
+
+
 def _fps_loop():
     if not IS_WINDOWS:
         return
-    k32 = ctypes.windll.kernel32
-    k32.OpenFileMappingW.restype = ctypes.c_void_p
-    k32.MapViewOfFile.restype = ctypes.c_void_p
-    k32.MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t]
-    k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
-    k32.CloseHandle.argtypes = [ctypes.c_void_p]
     while time.time() - _last_ask < IDLE_AFTER:
-        h = k32.OpenFileMappingW(0x0004, False, "RTSSSharedMemoryV2")       # FILE_MAP_READ
-        if not h:
+        try:
+            buf = _read_shared("RTSSSharedMemoryV2", 20, _rtss_size)
+        except Exception:
+            buf = None
+        if buf is None:
             with _lock:
                 data["fps"] = {"missing": True}
             time.sleep(5.0)                    # RivaTuner isn't running: look again now and then
             continue
         try:
-            view = k32.MapViewOfFile(h, 0x0004, 0, 0, 0)
-            if view:
-                try:
-                    import struct
-                    head = ctypes.string_at(view, 20)
-                    _, _, esize, aoff, acount = struct.unpack("<5I", head)
-                    size = min(aoff + esize * min(acount, 256), 8 << 20)
-                    e = parse_rtss(ctypes.string_at(view, size), _front_pid())
-                finally:
-                    k32.UnmapViewOfFile(view)
-                with _lock:
-                    data["fps"] = e
-                    if e:
-                        history["fps"].append(e["fps"])
+            e = parse_rtss(buf, _front_pid())
         except Exception:
-            pass
-        finally:
-            k32.CloseHandle(h)
+            e = None
+        with _lock:
+            data["fps"] = e
+            if e:
+                history["fps"].append(e["fps"])
         time.sleep(1.0)
 
 
@@ -320,7 +401,7 @@ def _ensure(name, fn):
 
 
 READERS = {"cpu": (("cpu", _cpu_loop), ("temp", _cpu_temp_loop)), "ram": (("cpu", _cpu_loop),),
-           "gpu": (("gpu", _gpu_loop),), "media": (("media", _media_loop),), "fps": (("fps", _fps_loop),)}
+           "gpu": (("gpu", _gpu_loop), ("temp", _cpu_temp_loop)), "media": (("media", _media_loop),), "fps": (("fps", _fps_loop),)}
 
 
 def snapshot(want=("cpu", "ram", "gpu", "media")):
@@ -333,6 +414,16 @@ def snapshot(want=("cpu", "ram", "gpu", "media")):
             _ensure(name, fn)
     with _lock:
         out = json.loads(json.dumps(data))
+        fresh = time.time() - _rt["at"] < RT_FRESH
+        if out["gpu"] is not None:             # RivaTuner's GPU temperature wins over the driver's
+            if fresh and _rt["gpu"] is not None:
+                out["gpu"]["temp"], out["gpu"]["temp_src"] = _rt["gpu"], "rtss"
+            elif out["gpu"].get("temp") is not None:
+                out["gpu"]["temp_src"] = "nvidia"
+        elif fresh and _rt["gpu"] is not None:
+            out["gpu"] = {"name": "GPU", "load": None, "temp": _rt["gpu"], "temp_src": "rtss"}
+        if out["cpu"].get("temp_src") == "rtss" and not fresh:
+            out["cpu"]["temp"] = None          # Afterburner closed: don't show a stale number
         out["history"] = {k: list(v) for k, v in history.items()}
     return out
 

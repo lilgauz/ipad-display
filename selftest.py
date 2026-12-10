@@ -766,10 +766,10 @@ def section_tiles(base):
     REPORT["sections"]["tiles"] = d
     result("CPU load", d.get("cpu", {}).get("load") is not None, f"{d.get('cpu', {}).get('load')}%")
     result("CPU temperature", True if d.get("cpu", {}).get("temp") else None,
-           f"{d['cpu']['temp']} C" if d.get("cpu", {}).get("temp") else
-           "needs LibreHardwareMonitor running with Options > Remote Web Server on")
+           f"{d['cpu']['temp']} C from {d['cpu'].get('temp_src')}" if d.get("cpu", {}).get("temp") else
+           "needs MSI Afterburner (RivaTuner's sensors) or LibreHardwareMonitor's web server")
     g = d.get("gpu")
-    result("GPU numbers", bool(g), f"{g['name']}: {g['load']}%, {g['temp']} C" if g else "nvidia-smi gave nothing")
+    result("GPU numbers", bool(g), f"{g['name']}: {g['load']}%, {g['temp']} C from {g.get('temp_src')}" if g else "nvidia-smi gave nothing")
     m = d.get("media")
     result("now playing", True if m else None,
            f"{m['title']} - {m['artist']}" if m else "nothing playing (play a song in Spotify to test)")
