@@ -13,7 +13,7 @@ import os
 import socket
 import ssl
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 DIR = os.path.join(HERE, "tls")
 CERT, KEY = os.path.join(DIR, "cert.pem"), os.path.join(DIR, "key.pem")
 

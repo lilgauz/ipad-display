@@ -726,6 +726,19 @@
         </div>
       </section>
       <section data-sec="about">
+        <div class="gtitle">Updates</div>
+        <div class="group" id="g-upd">
+          <div class="sblock">
+            <div class="srow" style="padding:0;min-height:0"><span class="tile t-blue"><svg class="ic"><use href="#i-laptop"/></svg></span><span class="stx">PC app<small id="upd-pc">Checking…</small></span></div>
+            <div class="seg" style="margin-top:8px"><button id="upd-install" style="display:none">Install now and restart</button><button id="upd-check">Check now</button></div>
+          </div>
+          <button class="tog srow" id="s-autoupd"><span class="tile t-green"><svg class="ic"><use href="#i-download"/></svg></span><span class="stx">Install PC updates by themselves<small>When the iPad isn't in use, so you're never cut off mid-way</small></span></button>
+          <div class="sblock">
+            <div class="srow" style="padding:0;min-height:0"><span class="tile t-violet"><svg class="ic"><use href="#i-tablet"/></svg></span><span class="stx">iPad app<small id="upd-ipad">Checking…</small></span></div>
+            <div class="seg" style="margin-top:8px"><button id="upd-ipa" style="display:none">Update with SideStore</button><button id="upd-src">Add to SideStore</button></div>
+            <div class="note">iOS only lets a signing app such as SideStore install apps, so updates come through SideStore: add this app's source once and SideStore shows each new build under Updates. A free Apple ID still needs SideStore to refresh it every 7 days (it does that in the background when it can).</div>
+          </div>
+        </div>
         <div class="group">
           <div class="srow"><span class="tile t-gray"><svg class="ic"><use href="#i-tablet"/></svg></span><span class="stx">iPad Display<small>Your iPad as a second screen and button deck for your PC, over USB-C or Wi-Fi</small></span></div>
           <div class="srow"><span class="tile t-violet"><svg class="ic"><use href="#i-star"/></svg></span><span class="stx">Icons<small>Drawn for this app as one set: 24-point grid, rounded strokes</small></span></div>
@@ -1610,7 +1623,7 @@
   // up shows all windows, down shows the desktop.
   let three = null, oneScroll = false;
   let toastTimer = null;
-  function toast(t) { $('toast').textContent = t; $('toast').classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('show'), 1200); }
+  function toast(t, ms = 1200) { $('toast').textContent = t; $('toast').classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('show'), ms); }
   // Three- and four-finger gestures, each set in Settings > Pencil and touch.
   const GESTURES = [['3-left', 'Three fingers left'], ['3-right', 'Three fingers right'], ['3-up', 'Three fingers up'],
     ['3-down', 'Three fingers down'], ['3-tap', 'Three-finger tap'], ['4-left', 'Four fingers left'],
@@ -3821,6 +3834,65 @@
       $('tw-msg').textContent = hostSet.twitch_channel ? `Saved. Add the Twitch chat tile in the button editor.` : 'Cleared.';
     } catch (e) { $('tw-msg').textContent = e.message; }
   });
+  // ---- updates: the PC app (installs itself) and the iPad app (through SideStore)
+  const APP_BUILD = (() => { const m = navigator.userAgent.match(/iPadDisplayApp\/(\d+)/); return m ? +m[1] : (IN_APP ? 0 : null); })();
+  let upd = null;
+  function showUpdates() {
+    if (!upd) return;
+    const L = upd.latest || {};
+    let pc;
+    if (!upd.frozen) pc = 'Running from the source folder (start.bat): updates come from copying the files. Install the PC app to get them by themselves.';
+    else if (upd.status === 'ready') pc = `Version ${upd.version}. Build ${L.build} is downloaded and ready.`;
+    else if (upd.status === 'downloading') pc = `Version ${upd.version}. Downloading build ${L.build}…`;
+    else if (upd.status === 'installing') pc = 'Installing the update; the PC app is back in a few seconds.';
+    else if (upd.update_available) pc = `Version ${upd.version}. Build ${L.build} is out.`;
+    else pc = `Version ${upd.version}, up to date` + (upd.checked ? '' : ' (not checked yet)') + '.';
+    if (upd.error) pc += ` Last check: ${upd.error}`;
+    $('upd-pc').textContent = pc;
+    $('upd-install').style.display = upd.status === 'ready' ? '' : 'none';
+    $('upd-check').style.display = upd.frozen ? '' : 'none';
+    const ipa = upd.ipa;
+    let ip;
+    if (!IN_APP) ip = 'Open this page in the iPad Display app to check its version.';
+    else if (!ipa) ip = APP_BUILD ? `Build ${APP_BUILD}.` : 'An early build.';
+    else if (APP_BUILD >= ipa.build) ip = `Build ${APP_BUILD}, up to date.`;
+    else ip = `${APP_BUILD ? 'Build ' + APP_BUILD : 'An early build'}. Build ${ipa.build} is out.`;
+    $('upd-ipad').textContent = ip;
+    $('upd-ipa').style.display = IN_APP && ipa && APP_BUILD < ipa.build ? '' : 'none';
+  }
+  async function loadUpdates() {
+    try { upd = await api('updates'); } catch (e) { upd = null; }
+    showUpdates();
+    return upd;
+  }
+  addEventListener('settingsopen', loadUpdates);
+  addEventListener('hostsettings', () => {
+    $('s-autoupd').classList.toggle('on', !!(hostSet && hostSet.auto_update !== false));
+    $('s-autoupd').classList.toggle('na', !hostSet || !(upd && upd.frozen));
+  });
+  $('s-autoupd').addEventListener('click', async () => {
+    if (!hostSet) return;
+    await putHostSettings({ auto_update: hostSet.auto_update === false }).catch(() => {});
+  });
+  $('upd-check').addEventListener('click', async () => {
+    $('upd-pc').textContent = 'Checking…';
+    await api('updates', 'POST', { action: 'check' }).catch(() => {});
+    setTimeout(loadUpdates, 4000);
+  });
+  $('upd-install').addEventListener('click', async () => {
+    $('upd-pc').textContent = 'Installing; the PC app restarts and this page reconnects by itself.';
+    await api('updates', 'POST', { action: 'install' }).catch(() => {});
+  });
+  $('upd-ipa').addEventListener('click', () => { if (upd) location.href = upd.ipa_install_link; });
+  $('upd-src').addEventListener('click', () => { if (upd) location.href = upd.ipa_source_link; });
+  // Say once per new iPad build that it's waiting (the PC checks GitHub a minute or two after it starts).
+  if (IN_APP) setTimeout(async () => {
+    const u = await loadUpdates();
+    if (u && u.ipa && APP_BUILD < u.ipa.build && store.get('ipa-told', '') !== String(u.ipa.build)) {
+      store.set('ipa-told', u.ipa.build);
+      toast(`iPad app build ${u.ipa.build} is out: Settings > About > Update with SideStore`, 5000);
+    }
+  }, 150000);
   $('s-auto').addEventListener('click', async () => {
     if (!hostSet) return;
     await putHostSettings({ auto_profiles: !hostSet.auto_profiles }).catch(() => {});

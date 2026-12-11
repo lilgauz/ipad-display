@@ -10,7 +10,7 @@ import time
 from ctypes import wintypes
 
 IS_WINDOWS = sys.platform == "win32"
-HERE = os.path.dirname(os.path.abspath(__file__))
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 PINS_PATH = os.path.join(HERE, "pins.json")
 GW_OWNER, GWL_EXSTYLE, WS_EX_TOOLWINDOW = 4, -20, 0x80
 SW_RESTORE, SW_MAXIMIZE = 9, 3

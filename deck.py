@@ -33,7 +33,7 @@ import os
 import threading
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 PATH = os.path.join(HERE, "profiles.json")
 
 DEFAULT = {

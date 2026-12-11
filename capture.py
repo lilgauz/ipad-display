@@ -12,7 +12,7 @@ import time
 
 import hostsettings
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 hostsettings.register({"inbox_folder": ""})
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".heic", ".webp")
 HEAD = re.compile(r"^### (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*$", re.M)

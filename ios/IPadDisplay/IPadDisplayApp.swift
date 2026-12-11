@@ -51,7 +51,9 @@ final class Viewer: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     override init() {
         super.init()
         let config = WKWebViewConfiguration()
-        config.applicationNameForUserAgent = "iPadDisplayApp"   // lets the page know it's in the app
+        // Lets the page know it's in the app, and which build (for "update available").
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        config.applicationNameForUserAgent = "iPadDisplayApp/\(build)"
         config.allowsInlineMediaPlayback = true
         config.suppressesIncrementalRendering = false
         config.mediaTypesRequiringUserActionForPlayback = []    // PC sound can start by itself
@@ -306,6 +308,18 @@ final class Viewer: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     }
 
     // MARK: WKNavigationDelegate
+
+    /// Links to other apps (sidestore:// for updates) open that app instead of the page.
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = navigationAction.request.url, let scheme = url.scheme?.lowercased(),
+           !["http", "https", "about", "blob", "data"].contains(scheme) {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let scheme = webView.url?.scheme, scheme.hasPrefix("http") {

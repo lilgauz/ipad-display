@@ -1,0 +1,129 @@
+name: Build Windows app
+
+# Builds the desktop app (IPadDisplay.exe + installer) on every push to main
+# and publishes it to the "host-latest" release, where the installed app finds
+# it and updates itself. Pull requests build and test it without publishing.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["ios/**", "**.md", ".github/workflows/build-ipad-app.yml"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      BUILD: ${{ github.run_number }}
+      VERSION: 1.0.${{ github.run_number }}
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"     # every package has a ready-made wheel for it (dxcam has none for 3.15 yet)
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "dxcam>=0.3.0" "av>=14" "cryptography>=44" "sympy>=1.14" tzdata "soundcard>=0.4.6" "pystray>=0.19.5" "pyinstaller>=6.16"
+
+      - name: Stamp the version
+        shell: bash
+        run: |
+          printf 'BUILD = %s\nVERSION = "%s"\nCOMMIT = "%s"\n' "$BUILD" "$VERSION" "$GITHUB_SHA" > _version.py
+          cat _version.py
+
+      - name: Build IPadDisplay.exe
+        run: pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/ipad-display.spec
+
+      - name: Smoke test (start, answer, memory while idle, quit)
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path dist\IPadDisplay\IPadDisplay.exe
+          $p = Start-Process $exe -ArgumentList '--background' -PassThru
+          $ok = $false
+          foreach ($i in 1..60) {
+            Start-Sleep 1
+            try { $r = Invoke-WebRequest http://127.0.0.1:8765/ -UseBasicParsing -TimeoutSec 3; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
+          }
+          $u = try { (Invoke-WebRequest http://127.0.0.1:8765/api/updates -UseBasicParsing -TimeoutSec 5).Content } catch { "updates: $_" }
+          Write-Host "api/updates: $u"
+          Start-Sleep 10
+          $proc = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+          if ($proc) {
+            "{0}: working set {1:N0} MB, private {2:N0} MB (idle, waiting for the iPad)" -f 'IPadDisplay', ($proc.WorkingSet64/1MB), ($proc.PrivateMemorySize64/1MB) | Tee-Object -FilePath dist\memory.txt
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Content "$env:LOCALAPPDATA\iPad Display\host.log" -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "the app didn't answer on port 8765" }
+
+      - name: Self-test entry point loads
+        shell: pwsh
+        run: |
+          # The frozen app must contain the self-test and GPU check too.
+          Start-Process dist\IPadDisplay\IPadDisplay.exe -ArgumentList '--import-check' -Wait
+          Get-Content "$env:LOCALAPPDATA\iPad Display\import-check.txt"
+          if (-not (Select-String -Path "$env:LOCALAPPDATA\iPad Display\import-check.txt" -Pattern '^ok' -Quiet)) { throw "a module is missing from the build" }
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /DAppBuild=$env:BUILD /DAppVersion=$env:VERSION packaging\installer.iss
+          if ($LASTEXITCODE) { throw "iscc failed" }
+          Get-Item dist\IPadDisplaySetup.exe
+
+      - name: Install test (silent install starts the app)
+        shell: pwsh
+        run: |
+          Start-Process dist\IPadDisplaySetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\iPad Display\IPadDisplay.exe"
+          if (-not (Test-Path $exe)) { throw "not installed" }
+          $ok = $false
+          foreach ($i in 1..60) { Start-Sleep 1; try { if ((Invoke-WebRequest http://127.0.0.1:8765/ -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { $ok = $true; break } } catch {} }
+          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'iPad Display'
+          Get-Process IPadDisplay -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $ok) { throw "the installed app didn't start" }
+
+      - name: Update manifest
+        run: python packaging/make_manifests.py host dist/IPadDisplaySetup.exe ${{ env.BUILD }} ${{ env.VERSION }} ${{ github.sha }} dist/latest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IPadDisplay-windows
+          path: |
+            dist/IPadDisplaySetup.exe
+            dist/latest.json
+            dist/memory.txt
+
+      - name: Move the host-latest tag to this commit
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          git tag -f host-latest
+          git push -f origin refs/tags/host-latest
+
+      - name: Publish to the "host-latest" release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: host-latest
+          name: iPad Display for Windows (latest build)
+          make_latest: false
+          body: |
+            Download IPadDisplaySetup.exe below and run it (Windows may say "Windows protected your PC": click More info > Run anyway; the app isn't signed).
+            After that it updates itself from here. Build ${{ env.BUILD }}, commit ${{ github.sha }}.
+          files: |
+            dist/IPadDisplaySetup.exe
+            dist/latest.json

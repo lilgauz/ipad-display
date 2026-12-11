@@ -19,7 +19,7 @@ import time
 
 import hostsettings
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 SNIPPETS = os.path.join(HERE, "snippets.json")
 IS_WINDOWS = sys.platform == "win32"
 _NO_WINDOW = 0x08000000 if IS_WINDOWS else 0

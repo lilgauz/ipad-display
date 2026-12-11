@@ -1,0 +1,77 @@
+"""Keep the host small while it only waits for the iPad.
+
+Once nothing has been streamed for a minute, the host hands the memory it
+isn't using back to Windows (EmptyWorkingSet): Task Manager's figure drops
+to what the waiting host really needs. Nothing is trimmed while the iPad
+shows the screen or uses the buttons, so streaming is never slowed; the
+first frame after a long idle may fault a few pages back in (a few ms).
+
+Also logs the host's memory now and then, so host.log shows the effect."""
+import ctypes
+import gc
+import sys
+import threading
+import time
+
+IS_WINDOWS = sys.platform == "win32"
+IDLE_SECS = 60.0              # quiet this long before trimming
+CHECK_SECS = 15.0
+
+
+class _PMC(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_ulong), ("PageFaultCount", ctypes.c_ulong),
+                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                ("PrivateUsage", ctypes.c_size_t)]
+
+
+def usage():
+    """(working set MB, private/commit MB), or (0, 0) off Windows."""
+    if not IS_WINDOWS:
+        return 0.0, 0.0
+    try:
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(pmc)
+        h = ctypes.windll.kernel32.GetCurrentProcess()
+        if ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+            return pmc.WorkingSetSize / 2**20, pmc.PrivateUsage / 2**20
+    except Exception:
+        pass
+    return 0.0, 0.0
+
+
+def trim():
+    """Give unused memory back to Windows. Returns (before MB, after MB)."""
+    before = usage()[0]
+    gc.collect()
+    if IS_WINDOWS:
+        try:
+            ctypes.windll.psapi.EmptyWorkingSet(ctypes.windll.kernel32.GetCurrentProcess())
+        except Exception:
+            pass
+    return before, usage()[0]
+
+
+def start(busy):
+    """busy() -> True while an iPad is streaming or using the buttons."""
+    if not IS_WINDOWS:
+        return
+
+    def watch():
+        quiet_since, trimmed = time.monotonic(), False
+        while True:
+            time.sleep(CHECK_SECS)
+            try:
+                if busy():
+                    quiet_since, trimmed = time.monotonic(), False
+                    continue
+                if not trimmed and time.monotonic() - quiet_since >= IDLE_SECS:
+                    trimmed = True
+                    b, a = trim()
+                    print(f"[memory] idle: {b:.0f} MB -> {a:.0f} MB in use "
+                          f"({usage()[1]:.0f} MB reserved)", flush=True)
+            except Exception:
+                pass
+    threading.Thread(target=watch, daemon=True, name="memtrim").start()

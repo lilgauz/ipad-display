@@ -21,7 +21,7 @@ from collections import defaultdict
 
 IS_WINDOWS = sys.platform == "win32"
 _NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
-HERE = os.path.dirname(os.path.abspath(__file__))
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 NVIDIA, AMD, INTEL = 0x10DE, 0x1002, 0x8086
 
 # What the usual names in the list are.

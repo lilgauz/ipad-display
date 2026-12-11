@@ -7,7 +7,7 @@ import json
 import os
 import threading
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 PATH = os.path.join(HERE, "settings.json")
 
 DEFAULT = {
@@ -16,7 +16,8 @@ DEFAULT = {
     "ha_token": "",               # a long-lived access token from your HA profile page
     "wifi_plain": True,           # also answer on the unencrypted Wi-Fi address
     "medal_hotkey": "",           # Medal's "save clip" shortcut, e.g. f8 (Medal > Settings > Hotkeys)
-    "twitch_channel": "",         # whose Twitch chat the chat tile shows (read-only, no login)
+    "twitch_channel": "",
+    "auto_update": True,          # desktop app: install updates by itself once the iPad isn't in use         # whose Twitch chat the chat tile shows (read-only, no login)
 }
 SECRET = {"ha_token"}
 _lock = threading.Lock()

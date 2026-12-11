@@ -32,8 +32,9 @@ import traceback
 import urllib.request
 from ctypes import wintypes
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import apppaths  # noqa: E402
+HERE = apppaths.DATA_DIR
 IS_WINDOWS = sys.platform == "win32"
 _NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
 REPORT = {"started": time.strftime("%Y-%m-%d %H:%M:%S"), "results": [], "sections": {}}
@@ -400,7 +401,8 @@ def animate(x, y, w, h, seconds):
 
 def start_motion(mon, seconds):
     fps_file = os.path.join(tempfile.gettempdir(), f"ipd-motion-{os.getpid()}-{time.monotonic_ns()}.txt")
-    mp = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--animate",
+    me = ["--selftest"] if apppaths.FROZEN else [os.path.abspath(__file__)]   # (the app runs itself)
+    mp = subprocess.Popen([sys.executable, *me, "--animate",
                            str(mon["left"]), str(mon["top"]), str(mon["width"]), str(mon["height"]),
                            str(seconds)], creationflags=_NO_WINDOW,
                           env={**os.environ, "IPD_MOTION_FILE": fps_file})

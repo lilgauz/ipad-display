@@ -9,14 +9,26 @@ import threading
 import time
 from fractions import Fraction
 
-try:
-    import av  # type: ignore
-    import numpy as np
-    AVAILABLE = True
-except Exception:
-    AVAILABLE = False
+import importlib.util
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import numpy as np
+
+# PyAV (FFmpeg, ~100 MB of DLLs) is loaded the first time an encoder opens,
+# not when the host starts: an idle host waiting for the iPad doesn't need it.
+AVAILABLE = importlib.util.find_spec("av") is not None
+
+
+class _LazyAV:
+    def __getattr__(self, name):
+        global av
+        import av as real  # type: ignore
+        av = real
+        return getattr(real, name)
+
+
+av = _LazyAV()
+
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 DIR = os.path.join(HERE, "recordings")
 FPS = 30
 # (encoder, pixel format it takes, options) fastest first; quality ~ a good screen recording.

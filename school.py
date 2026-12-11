@@ -17,7 +17,7 @@ import time
 
 import hostsettings
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 hostsettings.register({"lab_folder": "", "notes_folder": ""})
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".heic", ".webp")
 MAX_PDFS = 400
