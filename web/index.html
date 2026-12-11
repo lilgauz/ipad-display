@@ -2943,7 +2943,7 @@
     if (b.tile === 'cpu') {
       const c = d.cpu || {};
       val(t, c.load == null ? '–' : Math.round(c.load), c.load == null ? '' : '%');
-      t.ts.textContent = c.temp != null ? `${Math.round(c.temp)}°C` : 'Temperature: needs LibreHardwareMonitor';
+      t.ts.textContent = c.temp != null ? `${Math.round(c.temp)}°C` : 'Temperature: needs MSI Afterburner (feeds RivaTuner)';
       t.k.classList.toggle('hot', c.temp != null && c.temp >= 90);
     } else if (b.tile === 'gpu') {
       const g = d.gpu;
@@ -3402,8 +3402,8 @@
   HINTS.mc = 'A Minecraft server console command, like say, whitelist add or save-all. Set the server up in Dev > Server.';
   HINTS.obs = 'Set up OBS in Settings > Buttons first. The button lights up while OBS is live or recording, on that scene, or while that source is muted.';
   const TILE_HINTS = {
-    cpu: 'CPU use with a graph of the last minute. For the temperature, run LibreHardwareMonitor on the PC with Options > Remote Web Server turned on.',
-    gpu: 'NVIDIA GPU use, temperature, power and memory, with a graph of the last minute.',
+    cpu: 'CPU use with a graph of the last minute. The temperature is the one RivaTuner\'s overlay shows, read from MSI Afterburner (turn on CPU temperature in Afterburner > Settings > Monitoring). Without Afterburner, LibreHardwareMonitor with Options > Remote Web Server on is used.',
+    gpu: 'NVIDIA GPU use, temperature, power and memory, with a graph of the last minute. The temperature comes from RivaTuner (via MSI Afterburner) when it runs, otherwise from the NVIDIA driver.',
     fps: 'The game\'s frame rate and frame time, with a graph of the last minute. Needs RivaTuner Statistics Server running (it comes with MSI Afterburner); no admin rights needed.',
     ram: 'How much of the PC\'s memory is in use.',
     media: 'What\'s playing on the PC (Spotify, YouTube, any player), with the album art. Tap it to play or pause. It takes two spaces.',
