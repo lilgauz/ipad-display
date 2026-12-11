@@ -47,6 +47,7 @@ jobs:
 
       - name: Smoke test (start, answer, memory while idle, quit)
         shell: pwsh
+        timeout-minutes: 5
         run: |
           $exe = Resolve-Path dist\IPadDisplay\IPadDisplay.exe
           $p = Start-Process $exe -ArgumentList '--background' -PassThru
@@ -86,8 +87,11 @@ jobs:
 
       - name: Install test (silent install starts the app)
         shell: pwsh
+        timeout-minutes: 8
         run: |
-          Start-Process dist\IPadDisplaySetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          # (Not Start-Process -Wait: that also waits for the app the installer starts, which keeps running.)
+          $setup = Start-Process dist\IPadDisplaySetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru
+          if (-not $setup.WaitForExit(300000)) { throw "the installer didn't finish in 5 minutes" }
           $exe = "$env:LOCALAPPDATA\Programs\iPad Display\IPadDisplay.exe"
           if (-not (Test-Path $exe)) { throw "not installed" }
           $ok = $false
