@@ -7,12 +7,24 @@ frame in. It is sent in AVC format (length-prefixed NAL units) together with
 an avcC "description", which is what WebCodecs' VideoDecoder expects."""
 from fractions import Fraction
 
-try:
-    import av  # type: ignore
-    import numpy as np
-    AVAILABLE = True
-except Exception:
-    AVAILABLE = False
+import importlib.util
+
+import numpy as np
+
+# PyAV (FFmpeg, ~100 MB of DLLs) is loaded the first time an encoder opens,
+# not when the host starts: an idle host waiting for the iPad doesn't need it.
+AVAILABLE = importlib.util.find_spec("av") is not None
+
+
+class _LazyAV:
+    def __getattr__(self, name):
+        global av
+        import av as real  # type: ignore
+        av = real
+        return getattr(real, name)
+
+
+av = _LazyAV()
 
 # (encoder, input pixel format, options), fastest first.
 _NVENC = {"preset": "p1", "tune": "ull", "zerolatency": "1", "delay": "0",

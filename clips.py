@@ -28,7 +28,7 @@ import time
 
 import hostsettings
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from apppaths import DATA_DIR as HERE   # (next to this file, or %LOCALAPPDATA% in the app)
 THUMBS = os.path.join(HERE, ".clipthumbs")
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".m4v")
 HOME = os.path.expanduser("~")

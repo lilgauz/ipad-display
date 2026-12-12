@@ -2,6 +2,8 @@
 
 This turns your iPad into an extra screen for your Windows laptop over Wi-Fi, using a web app in Safari. You can touch the iPad to click, drag, scroll and type, and the Apple Pencil works as a precise mouse.
 
+> **New: a real desktop app that updates itself.** Install IPadDisplaySetup.exe once and you never copy files again; the iPad app gets its updates through SideStore. See **[DESKTOP-APP.md](DESKTOP-APP.md)**. The Python steps below are for running it from the source folder.
+
 Built for **Python 3.15** (works on 3.10 and newer).
 
 > **USB-C cable (recommended):** plug the iPad into the laptop and use the native iPad Display app. See **[USB-C.md](USB-C.md)**.

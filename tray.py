@@ -58,16 +58,77 @@ class Tray:
             print("[tray] couldn't switch profile:", e, flush=True)
 
     def _menu(self):
+        import apppaths
+        import desktop
+        import hostsettings
+        import updater
+
+        def bg(fn):
+            return lambda icon, item: threading.Thread(target=fn, daemon=True).start()
+
+        def update_label(item):
+            s = updater.snapshot()
+            return f"Install update (build {(s.get('latest') or {}).get('build')}) and restart"
+
+        def toggle_auto(icon, item):
+            hostsettings.update({"auto_update": not hostsettings.get("auto_update")})
+            icon.update_menu()
+
+        def toggle_start(icon, item):
+            try:
+                desktop.set_autostart(not desktop.autostart_on())
+            except Exception as e:
+                print("[tray] couldn't change start with Windows:", e, flush=True)
+            icon.update_menu()
+
+        def screen_setup():
+            res = desktop.screen_setup()
+            print(f"[tray] automatic screen setup: {res}", flush=True)
+            if res == "ok":
+                desktop.message("Done. iPad Display restarts now so it can switch the iPad's screen "
+                                "on and off by itself.")
+                self.restart()
+
+        version = (f"Version {apppaths.VERSION} (build {apppaths.BUILD})" if apppaths.FROZEN
+                   else "Running from the source folder")
+        frozen = apppaths.FROZEN
+        more = pystray.Menu(
+            pystray.MenuItem(version, None, enabled=False),
+            pystray.MenuItem("Check for updates now", lambda icon, item: updater.check_soon(), visible=frozen),
+            pystray.MenuItem("Install updates by themselves", toggle_auto, visible=frozen,
+                             checked=lambda item: bool(hostsettings.get("auto_update"))),
+            pystray.MenuItem("Start with Windows", toggle_start, visible=frozen,
+                             checked=lambda item: desktop.autostart_on()),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Set up the automatic iPad screen (admin)...", bg(screen_setup), visible=frozen),
+            pystray.MenuItem("Run the self-test", lambda icon, item: desktop.launch_tool("--selftest")),
+            pystray.MenuItem("GPU check", lambda icon, item: desktop.launch_tool("--gpu-check")),
+        )
         return pystray.Menu(
             pystray.MenuItem(lambda item: self.status()[1], None, enabled=False),
+            pystray.MenuItem(update_label, lambda icon, item: updater.install_now(),
+                             visible=lambda item: updater.snapshot()["status"] == "ready"),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Profile", pystray.Menu(lambda: self._profile_items())),
             pystray.MenuItem("Open log", lambda icon, item: self._open(self.log_path),
                              visible=lambda item: os.path.exists(self.log_path)),
             pystray.MenuItem("Open folder", lambda icon, item: self._open(self.folder)),
+            pystray.MenuItem("More", more),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit iPad Display", self._quit),
         )
+
+    def restart(self):
+        """Start a fresh copy of the app once this one has quit (after setup)."""
+        import subprocess
+        import sys
+        ps = (f"Wait-Process -Id {os.getpid()} -Timeout 30 -ErrorAction SilentlyContinue; "
+              f"Start-Process -FilePath '{sys.executable}' -ArgumentList '--background'")
+        subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
+                         creationflags=0x08000000 | 0x00000008, close_fds=True)
+        if self.icon:
+            self.icon.stop()
+        self.quit_cb()
 
     @staticmethod
     def _open(path):
@@ -95,8 +156,10 @@ class Tray:
             time.sleep(2.0)
             try:
                 connected, text = self.status()
-                if (connected, text) != self._last:
-                    self._last = (connected, text)
+                import updater
+                up = updater.state["status"]
+                if (connected, text, up) != self._last:
+                    self._last = (connected, text, up)
                     self.icon.icon = _image(connected)
                     self.icon.title = f"iPad Display: {text}"
                     self.icon.update_menu()

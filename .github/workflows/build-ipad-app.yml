@@ -3,7 +3,7 @@ name: Build iPad app
 on:
   push:
     branches: [main]
-    paths: ["ios/**", ".github/workflows/build-ipad-app.yml"]
+    paths: ["ios/**", ".github/workflows/build-ipad-app.yml", "packaging/make_manifests.py"]
   pull_request:
   workflow_dispatch:
 
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel   # the arm64 Macs keep failing to start ("not acquired ... capacity constraints")
     steps:
       - uses: actions/checkout@v4
 
@@ -34,6 +34,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION=1.0.${{ github.run_number }} CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             build
 
       - name: Package .ipa
@@ -43,12 +44,18 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/IPadDisplay.app Payload/
           zip -qry ../IPadDisplay.ipa Payload
           ls -la ../IPadDisplay.ipa
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Payload/IPadDisplay.app/Info.plist
+
+      - name: SideStore source (lets SideStore show and install updates)
+        run: python3 packaging/make_manifests.py ipa IPadDisplay.ipa ${{ github.run_number }} 1.0.${{ github.run_number }} sidestore-source.json
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: IPadDisplay-ipa
-          path: IPadDisplay.ipa
+          path: |
+            IPadDisplay.ipa
+            sidestore-source.json
 
       - name: Publish to the "latest" release (easy download link)
         if: github.ref == 'refs/heads/main'
@@ -56,6 +63,11 @@ jobs:
         with:
           tag_name: latest
           name: iPad Display app (latest build)
-          body: Download IPadDisplay.ipa below and install it with iLoader (or SideStore). See USB-C.md.
-          files: IPadDisplay.ipa
+          body: |
+            Download IPadDisplay.ipa below and install it with iLoader (or SideStore). See USB-C.md.
+            For updates through SideStore, add this source in SideStore (Sources > +):
+            https://github.com/${{ github.repository }}/releases/download/latest/sidestore-source.json
+          files: |
+            IPadDisplay.ipa
+            sidestore-source.json
           make_latest: true

@@ -13,12 +13,12 @@ RATE = 48000
 CHANNELS = 2
 BLOCK = 480                   # 10 ms per packet
 
-try:
-    import numpy as np
-    import soundcard  # type: ignore  # noqa: F401
-    AVAILABLE = sys.platform == "win32"
-except Exception:             # not installed, or not Windows
-    AVAILABLE = False
+import importlib.util
+
+import numpy as np
+
+# soundcard is loaded when the iPad first asks for sound, not at start-up.
+AVAILABLE = sys.platform == "win32" and importlib.util.find_spec("soundcard") is not None
 
 
 def _record(loop, queue, stop):

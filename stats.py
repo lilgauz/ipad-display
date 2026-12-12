@@ -18,7 +18,8 @@ import urllib.request
 from collections import deque
 
 IS_WINDOWS = sys.platform == "win32"
-HERE = os.path.dirname(os.path.abspath(__file__))
+import apppaths
+HERE = apppaths.DATA_DIR
 ART_PATH = os.path.join(HERE, ".nowplaying-art")
 _NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
 IDLE_AFTER = 60.0
@@ -292,7 +293,7 @@ def _cpu_temp_loop():
 def _media_loop():
     if not IS_WINDOWS:
         return
-    script = os.path.join(HERE, "nowplaying.ps1")
+    script = apppaths.app("nowplaying.ps1")
     proc = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                              "-File", script, "-Art", ART_PATH],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,

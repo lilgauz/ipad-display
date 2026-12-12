@@ -99,21 +99,56 @@ _DX_LOCK = threading.Lock()      # re-listing dxcam's screens
 
 # GPU capture (DXGI Desktop Duplication) via dxcam: much faster than GDI and it
 # tells us when nothing on screen changed. Optional: we fall back to GDI.
-try:
-    if IS_WINDOWS:
-        import logging as _logging
-        _logging.getLogger("dxcam").setLevel(_logging.ERROR)
-        _logging.getLogger("comtypes").setLevel(_logging.ERROR)
-        import dxcam  # type: ignore
-    else:
-        dxcam = None
-    DXCAM_ERROR = None
-except Exception as _e:
-    dxcam = None
-    DXCAM_ERROR = f"{type(_e).__name__}: {_e}"   # installed but failed to load: say why
+# Loaded the first time a screen is streamed, not at start-up: importing dxcam
+# makes a Direct3D device on every graphics card (waking the NVIDIA one) and
+# holds its memory, which an idle host waiting for the iPad doesn't need.
+dxcam = None
+DXCAM_ERROR = None
+_DXCAM_TRIED = False
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-WEB_DIR = os.path.join(HERE, "web")
+
+def _load_dxcam():
+    global dxcam, DXCAM_ERROR, _DXCAM_TRIED
+    if _DXCAM_TRIED or not IS_WINDOWS:
+        return dxcam
+    with _DX_LOAD_LOCK:
+        if not _DXCAM_TRIED:
+            try:
+                import logging as _logging
+                _logging.getLogger("dxcam").setLevel(_logging.ERROR)
+                _logging.getLogger("comtypes").setLevel(_logging.ERROR)
+                import dxcam as _dx  # type: ignore
+                dxcam = _dx
+            except ImportError as e:
+                if getattr(e, "name", None) != "dxcam":
+                    DXCAM_ERROR = f"{type(e).__name__}: {e}"
+            except Exception as e:
+                DXCAM_ERROR = f"{type(e).__name__}: {e}"   # installed but failed to load: say why
+            _DXCAM_TRIED = True
+    return dxcam
+
+
+_DX_LOAD_LOCK = threading.Lock()
+_WARMED = threading.Event()
+
+
+def warm_for_ipad():
+    """Get the GPU capture and the video encoder's driver ready as soon as an
+    iPad shows up (plugged in, or its page loads), not when the host starts:
+    until then the host stays small. Runs once, off the caller's thread."""
+    if _WARMED.is_set():
+        return
+    _WARMED.set()
+
+    def work():
+        _load_dxcam()
+        if video.AVAILABLE:
+            video.warm()
+    threading.Thread(target=work, daemon=True, name="warm").start()
+
+import apppaths  # noqa: E402  (program files vs. the files the host writes)
+HERE = apppaths.DATA_DIR
+WEB_DIR = apppaths.app("web")
 CONFIG_PATH = os.path.join(HERE, "config.json")
 
 TILE = 64                     # change-detection grid, multiple of 16 for clean JPEG blocks
@@ -719,7 +754,7 @@ class Session:
     def _open_dxgi(self):
         """Find the DXGI output for this screen and start (or join) its grabber."""
         self.dx_next = time.perf_counter() + 5.0     # if this fails, try again in 5 s
-        if dxcam is None:
+        if _load_dxcam() is None:
             self.dx_next = float("inf")
             if not getattr(Session, "_said_no_dxcam", False):
                 Session._said_no_dxcam = True
@@ -1290,6 +1325,7 @@ def make_app(cfg):
         # The page with the icon set (web/icons.svg) placed inline, so every
         # <use href="#i-..."> works from the first paint. Built once, again
         # only when a file changes.
+        warm_for_ipad()              # an iPad is here: get capture ready while the page loads
         paths = [os.path.join(WEB_DIR, n) for n in ("index.html", "icons.svg")]
         key = tuple(os.path.getmtime(p) if os.path.exists(p) else 0 for p in paths)
         if key != page["key"]:
@@ -1346,6 +1382,21 @@ def make_app(cfg):
             return web.json_response({"error": str(e)}, status=400)
         DECK_JSON.clear()
         return web.json_response(data)
+
+    async def updates_api(request):
+        """Desktop app and iPad app versions; POST {"action": "check"|"install"}."""
+        if not authorized(request):
+            return web.json_response({"error": "bad pin"}, status=403)
+        import updater
+        if request.method == "POST":
+            body = await request.json() if request.can_read_body else {}
+            act = (body or {}).get("action")
+            if act == "check":
+                updater.check_soon()
+            elif act == "install":
+                if not updater.install_now():
+                    return web.json_response({"error": "no update is downloaded yet"}, status=409)
+        return web.json_response(updater.snapshot())
 
     async def settings_get(request):
         if not authorized(request):
@@ -1702,6 +1753,7 @@ def make_app(cfg):
             return web.Response(status=403, text="bad pin")
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=16 << 20, compress=False)
         await ws.prepare(request)
+        warm_for_ipad()
         sock = request.transport.get_extra_info("socket") if request.transport else None
         if sock is not None:
             try:
@@ -2086,6 +2138,8 @@ def make_app(cfg):
     app.router.add_post("/api/profile", profile_switch)
     app.router.add_post("/api/action", deck_action)
     app.router.add_get("/api/settings", settings_get)
+    app.router.add_get("/api/updates", updates_api)
+    app.router.add_post("/api/updates", updates_api)
     app.router.add_put("/api/settings", settings_put)
     for m in ("GET", "POST", "PUT"):
         app.router.add_route(m, "/api/dev/{what}", dev_api)
@@ -2172,6 +2226,36 @@ def _quit_from_tray(app):
         os._exit(0)
 
 
+LOG_OPEN = False                 # the desktop app opens host.log itself, first thing
+SKIP_SCREEN_OFF = False          # quitting for an update: the new copy takes the screen over
+
+
+def _quit_for_update(app):
+    """Quit so the installer can replace the program. The iPad's virtual screen
+    is left as it is (the updated app, started by the installer, carries on
+    with it), so windows on it don't get thrown back to the main screen."""
+    global SKIP_SCREEN_OFF
+    SKIP_SCREEN_OFF = True
+    try:
+        if "vdd" in sys.modules:
+            sys.modules["vdd"]._turned_on = False      # no switch-off at exit either
+    except Exception:
+        pass
+    print("[update] closing for the update.", flush=True)
+    t = threading.Timer(5.0, lambda: os._exit(0))
+    t.daemon = True
+    t.start()
+
+    def stop():
+        from aiohttp.web_runner import GracefulExit
+        raise GracefulExit()
+    loop = app.get("loop")
+    if loop is not None:
+        loop.call_soon_threadsafe(stop)
+    else:
+        os._exit(0)
+
+
 def _log_to_file(path):
     """Background mode has no window: send all output to a log file (kept small)."""
     try:
@@ -2201,10 +2285,15 @@ def main():
     # (an answer to the iPad's deck or tiles) holds it; hand it over every
     # 1 ms instead of 5 so those waits stay short. Costs nothing when idle.
     sys.setswitchinterval(0.001)
-    if video.AVAILABLE:
-        threading.Thread(target=video.warm, daemon=True, name="video-warm").start()
+    if IS_WINDOWS:
+        # The process's COM apartment (what importing comtypes on this thread used
+        # to set up), so dxcam can load later on any thread.
+        try:
+            ctypes.windll.ole32.CoInitializeEx(None, 0)
+        except Exception:
+            pass
 
-    if args.background:
+    if args.background and not LOG_OPEN:
         _log_to_file(os.path.join(HERE, "host.log"))
     if sys.version_info < (3, 10):
         sys.exit("Python 3.10 or newer is required (3.15 recommended).")
@@ -2299,19 +2388,35 @@ def main():
     app = make_app(cfg)
     winpin.start()
     focus.start()
+    import memtrim
+    memtrim.start(lambda: STATUS["streams"] > 0 or time.time() - STATUS["deck_seen"] < 60)
+    import updater
+    updater.start(busy=lambda: STATUS["streams"] > 0 or time.time() - STATUS["deck_seen"] < 120,
+                  restart=lambda: _quit_for_update(app),
+                  auto_install=lambda: bool(hostsettings.get("auto_update")))
     if IS_WINDOWS and not args.no_tray:
         import tray
         tray.Tray(status_text, DECK, os.path.join(HERE, "host.log"), HERE,
                   lambda: _quit_from_tray(app)).start()
     import usb_bridge
-    usb_bridge.start(app, args.port, on_plug)
+    def plugged_cb(plugged, _screen=on_plug):
+        if plugged:
+            warm_for_ipad()
+        if _screen is not None:
+            _screen(plugged)
+    usb_bridge.start(app, args.port, plugged_cb)
     try:
         if tls_ctx is None:
             web.run_app(app, host="0.0.0.0", port=args.port, print=None, shutdown_timeout=2)
         else:
             _serve_both(app, args.port, tls_ctx)
-        _screen_off_now(force=False)     # stopped (Ctrl+C or Quit): screen off now, not at exit
+        if not SKIP_SCREEN_OFF:
+            _screen_off_now(force=False)     # stopped (Ctrl+C or Quit): screen off now, not at exit
     except OSError as e:
+        if getattr(e, "errno", None) in (10048, 98, 48) and apppaths.FROZEN:
+            sys.exit(f"iPad Display couldn't start: something else is using port {args.port}.\n\n"
+                     "Most likely the old start.bat host is still open. Close its window "
+                     "(or end 'Python' in Task Manager), then open iPad Display again.")
         if getattr(e, "errno", None) in (10048, 98, 48):
             sys.exit("\n The host is already running, either in another window or in the "
                      "background (auto-start).\n If you set up auto-start, you don't need "

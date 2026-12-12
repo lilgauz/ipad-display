@@ -24,3 +24,10 @@ callouts/
 snippets.json
 lab/
 inbox/
+
+_version.py
+build/
+dist/
+updates/
+import-check.txt
+.moved-in
