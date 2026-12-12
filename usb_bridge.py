@@ -15,12 +15,19 @@ import asyncio
 import plistlib
 import struct
 import sys
+import time
 
 USBMUXD_HOST, USBMUXD_PORT = "127.0.0.1", 27015
 IPAD_PORT = 8766          # the iPad app listens here (loopback, via USB)
 SPARE_TUNNELS = 4         # idle tunnels kept ready for the viewer
 TUNNEL_MAX_IDLE = 30      # seconds: recycle spare tunnels so none go stale
 POLL_SECONDS = 1.5
+# The iPad's screen follows the cable, and every switch makes Windows add or
+# remove a screen. So a plug-in counts once it has lasted PLUG_SETTLE seconds and
+# an unplug once it has lasted UNPLUG_SETTLE seconds: a USB link that drops for a
+# moment (charging, a loose cable, the iPad locking) changes nothing.
+PLUG_SETTLE = 3.0
+UNPLUG_SETTLE = 8.0
 
 _tag = 0
 
@@ -112,6 +119,8 @@ class Bridge:
         self.devices = {}         # device_id -> serial
         self.warned = False
         self.app_missing = set()
+        self.reported = False     # the plugged-in state last passed to on_change
+        self.differs_since = None # when the cable state started to differ from it
         # asyncio only keeps weak references to tasks: without this set, Python
         # can garbage-collect a tunnel mid-stream ("Task was destroyed but it is
         # pending!"), which drops the iPad's connection.
@@ -198,11 +207,20 @@ class Bridge:
                     _log("iPad unplugged.")
                     self.idle.pop(dev_id, None)
                     self.app_missing.discard(dev_id)
-            if self.on_change and bool(current) != bool(self.devices):
-                try:
-                    self.on_change(bool(current))
-                except Exception as e:
-                    _log("plug handler failed:", e)
+            plugged = bool(current)
+            if plugged == self.reported:
+                self.differs_since = None
+            else:
+                now = time.monotonic()
+                if self.differs_since is None:
+                    self.differs_since = now
+                if now - self.differs_since >= (PLUG_SETTLE if plugged else UNPLUG_SETTLE):
+                    self.reported, self.differs_since = plugged, None
+                    if self.on_change:
+                        try:
+                            self.on_change(plugged)
+                        except Exception as e:
+                            _log("plug handler failed:", e)
             self.devices = current
             await asyncio.sleep(POLL_SECONDS)
 

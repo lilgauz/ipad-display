@@ -1879,6 +1879,14 @@ def make_app(cfg):
                         # Extend: the iPad is its own screen. Mirror: it shows a copy of
                         # the laptop screen. The stream follows the change by itself.
                         mode = {"extend": "/extend", "clone": "/clone"}.get(m.get("mode"))
+                        now = time.monotonic()
+                        if mode and (mode, ) == DISPLAY_SWITCH["last"][:1] and now - DISPLAY_SWITCH["last"][1] < 10:
+                            mode = None          # the same switch again right away: Windows is still on it
+                        elif mode and now - DISPLAY_SWITCH["last"][1] < 4:
+                            print("[screen] ignoring a mirror/extend switch so soon after the last one", flush=True)
+                            mode = None
+                        if mode:
+                            DISPLAY_SWITCH["last"] = (mode, now)
                         if mode and IS_WINDOWS:
                             print(f"[screen] switching Windows to {'mirror' if mode == '/clone' else 'extend'} mode")
                             import subprocess
@@ -2190,6 +2198,7 @@ def _serve_both(app, port, tls_ctx):
         pass
 
 
+DISPLAY_SWITCH = {"last": ("", -1e9)}   # last mirror/extend switch from an iPad: (mode, monotonic time)
 KEEP_SCREEN = False        # --keep-screen: never switch the iPad's virtual screen off
 
 
@@ -2202,7 +2211,7 @@ def _screen_off_now(force=True):
     try:
         import vdd
         if vdd.available():
-            vdd.turn_off(force=force)
+            vdd.turn_off(force=force, now=True)
     except Exception as e:
         print("[screen] couldn't switch the iPad screen off:", e, flush=True)
 
@@ -2352,9 +2361,21 @@ def main():
     if IS_WINDOWS and not args.keep_screen:
         # In both modes, unplugging the iPad over USB-C turns its screen off and plugging it in
         # turns it back on (before, only the background/auto-start host did this).
+        plug_lock, plug_gen = threading.Lock(), [0]
+
         def on_plug(plugged):
-            # Switching takes a few seconds; do it off the event loop.
+            # Switching takes a few seconds; do it off the event loop, one at a time,
+            # and only for the newest plug/unplug: older ones that were still waiting
+            # are dropped, so a link that blinks can't queue on/off/on/off.
+            plug_gen[0] += 1
+            gen = plug_gen[0]
+
             def work():
+                with plug_lock:
+                    if gen == plug_gen[0]:
+                        _plug_work()
+
+            def _plug_work():
                 if not DECK.screen_ctl:
                     return
                 prof = DECK.active()
