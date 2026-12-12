@@ -29,6 +29,8 @@ av = _LazyAV()
 # (encoder, input pixel format, options), fastest first.
 _NVENC = {"preset": "p1", "tune": "ull", "zerolatency": "1", "delay": "0",
           "rc": "vbr", "cq": "21", "bf": "0", "forced-idr": "1"}
+_QSV = {"preset": "veryfast", "async_depth": "1", "forced_idr": "1", "bf": "0",
+        "look_ahead": "0", "low_delay_brc": "1", "scenario": "displayremoting"}
 CANDIDATES = [
     # NVENC takes the captured BGRA pixels as they are, so the frame is handed
     # over without any copy or colour conversion on the CPU. Two frame buffers
@@ -40,11 +42,35 @@ CANDIDATES = [
     ("h264_nvenc", "bgr0", _NVENC),
     ("h264_amf", "bgr0", {"usage": "ultralowlatency", "quality": "speed", "rc": "cqp",
                            "qp_i": "20", "qp_p": "22", "bf": "0"}),
-    ("h264_qsv", "nv12", {"preset": "veryfast", "look_ahead": "0", "async_depth": "1",
-                           "global_quality": "22", "bf": "0"}),
+    # Intel Quick Sync: takes NV12 only, so the frame is converted on the CPU
+    # first (~3-5 ms at 2360x1640, on a few threads). Low-power mode is the
+    # fixed-function encoder (the only one on some recent Intel chips) and the
+    # "display remoting" scenario is Intel's own setting for streaming a screen.
+    # If a driver refuses an option, the next line tries with fewer.
+    ("h264_qsv", "nv12", dict(_QSV, low_power="1", global_quality="23")),
+    ("h264_qsv", "nv12", dict(_QSV, global_quality="23")),
+    ("h264_qsv", "nv12", _QSV),
     ("libx264", "yuv420p", {"preset": "ultrafast", "tune": "zerolatency", "crf": "21",
                             "bf": "0", "rc-lookahead": "0"}),
 ]
+
+
+# The card that draws the screen being streamed ("intel", "nvidia", "amd" or
+# None): its own encoder is tried first, so frames stay on that card and, with
+# the iPad's screen on the Intel GPU, the NVIDIA card is left alone for games.
+# Set by the host when it finds the screen; IPD_ENCODER=qsv/nvenc/amf/x264 overrides.
+PREFER = None
+_FAMILY = {"intel": "h264_qsv", "nvidia": "h264_nvenc", "amd": "h264_amf", "cpu": "libx264",
+           "qsv": "h264_qsv", "nvenc": "h264_nvenc", "amf": "h264_amf", "x264": "libx264"}
+
+
+def order(prefer=None):
+    """The encoders to try, the screen's own card first."""
+    import os
+    fam = _FAMILY.get((os.environ.get("IPD_ENCODER") or prefer or "").lower())
+    if not fam:
+        return list(CANDIDATES)
+    return [c for c in CANDIDATES if c[0] == fam] + [c for c in CANDIDATES if c[0] != fam]
 
 
 def warm():
@@ -97,22 +123,24 @@ def open_count():
 
 
 class Encoder:
-    def __init__(self, width, height, fps=60, verbose=True):
+    def __init__(self, width, height, fps=60, verbose=True, prefer=None):
         if not AVAILABLE:
             raise RuntimeError("PyAV (the 'av' package) is not installed")
         self.w, self.h = width, height
         self.pts = 0
         self.config = None          # (codec string, avcC bytes) once known
         self.ctx = None
+        self.prefer = PREFER if prefer is None else prefer
         errors = []
-        for name, pix, opts in CANDIDATES:
+        for name, pix, opts in order(self.prefer):
             try:
                 ctx = av.CodecContext.create(name, "w")
                 ctx.width, ctx.height = width, height
                 ctx.pix_fmt = pix
                 ctx.time_base = Fraction(1, fps)
                 ctx.framerate = Fraction(fps, 1)
-                ctx.gop_size = 100000              # key frames only when asked
+                # key frames only when asked (Quick Sync keeps this in 16 bits)
+                ctx.gop_size = 30000 if name == "h264_qsv" else 100000
                 ctx.max_b_frames = 0
                 ctx.bit_rate = 40_000_000
                 ctx.options = dict(opts)
@@ -136,15 +164,15 @@ class Encoder:
     def encode(self, bgra, key=False):
         """bgra: HxWx4 uint8 (rows may be padded, as GPU capture gives them).
         Returns (avc bytes, is_key) or (None, False)."""
-        frame = _wrap(bgra) if self.pix == "bgra" else None
+        frame = _wrap(bgra) if self.pix in ("bgra", "nv12", "yuv420p") else None
         if frame is None:
             bgra = np.ascontiguousarray(bgra)
             if self.pix == "bgr0" and _has_bgr0():
                 frame = av.VideoFrame.from_ndarray(bgra, format="bgr0")
             else:
                 frame = av.VideoFrame.from_ndarray(bgra, format="bgra")
-                if self.pix != "bgra":
-                    frame = frame.reformat(format=self.pix)
+        if self.pix not in ("bgra", "bgr0"):
+            frame = _convert(frame, self.pix)
         frame.pts = self.pts
         self.pts += 1
         if key:
@@ -172,6 +200,23 @@ class Encoder:
             self.ctx.close()
         except Exception:
             pass
+
+
+_THREADS = [None]
+
+
+def _convert(frame, pix):
+    """BGRA -> NV12 / YUV420 for Quick Sync and x264, split over a few CPU
+    threads (one thread takes ~5 ms at 2360x1640; four ~3 ms)."""
+    if _THREADS[0] is None:
+        import os
+        _THREADS[0] = max(1, min(4, (os.cpu_count() or 2) // 4))
+    if _THREADS[0] > 1:
+        try:
+            return frame.reformat(format=pix, threads=_THREADS[0])
+        except TypeError:                 # PyAV older than 14: no threads argument
+            _THREADS[0] = 1
+    return frame.reformat(format=pix)
 
 
 def _wrap(bgra):

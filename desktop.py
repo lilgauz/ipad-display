@@ -113,6 +113,24 @@ def screen_setup():
     return "ok" if code == 0 else f"failed ({code})"
 
 
+def screen_gpu(choice):
+    """One admin prompt: make 'intel', 'nvidia' or 'auto' draw the iPad's
+    virtual screen (vdd-gpu.ps1, same as screen-gpu.bat). For Intel, the app
+    is also set to run on the Intel GPU from its next start (Windows only lets
+    a program capture a screen on the card it runs on). Returns a short result."""
+    import gpus
+    script = apppaths.app("vdd-gpu.ps1")
+    cmd = (f"-NoProfile -ExecutionPolicy Bypass -Command \"& '{script}' -Gpu {choice}; "
+           "$c = [int](-not $?); Read-Host 'Press Enter to close'; exit $c\"")
+    code = _run_as_admin_and_wait("powershell.exe", cmd)
+    if code is None:
+        return "cancelled"
+    if code != 0:
+        return f"failed ({code})"
+    gpus.set_preference("intel" if choice == "intel" else None)
+    return "ok"
+
+
 # ------------------------------------------------------------ self-test, GPU check
 def launch_tool(flag):
     """Start '--selftest' or '--gpu-check' as its own process (it opens a window)."""

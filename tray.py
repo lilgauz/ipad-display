@@ -89,6 +89,26 @@ class Tray:
                                 "on and off by itself.")
                 self.restart()
 
+        def gpu_item(label, choice):
+            def act():
+                res = desktop.screen_gpu(choice)
+                print(f"[tray] iPad screen GPU -> {choice}: {res}", flush=True)
+                if res == "ok":
+                    desktop.message("Done. iPad Display restarts now so it captures and encodes "
+                                    "on that graphics card too.")
+                    self.restart()
+
+            def checked(item):
+                import gpus
+                return (gpus.vdd_gpu_vendor() or "auto") == choice
+            return pystray.MenuItem(label, bg(act), checked=checked, radio=True)
+
+        gpu_menu = pystray.Menu(
+            gpu_item("Intel GPU (keeps the NVIDIA GPU free)", "intel"),
+            gpu_item("NVIDIA GPU", "nvidia"),
+            gpu_item("Automatic (driver's choice)", "auto"),
+        )
+
         version = (f"Version {apppaths.VERSION} (build {apppaths.BUILD})" if apppaths.FROZEN
                    else "Running from the source folder")
         frozen = apppaths.FROZEN
@@ -101,6 +121,7 @@ class Tray:
                              checked=lambda item: desktop.autostart_on()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Set up the automatic iPad screen (admin)...", bg(screen_setup), visible=frozen),
+            pystray.MenuItem("GPU that draws the iPad's screen (admin)", gpu_menu, visible=frozen),
             pystray.MenuItem("Run the self-test", lambda icon, item: desktop.launch_tool("--selftest")),
             pystray.MenuItem("GPU check", lambda icon, item: desktop.launch_tool("--gpu-check")),
         )

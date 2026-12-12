@@ -13,6 +13,7 @@ datas = [
     (os.path.join(ROOT, "nowplaying.ps1"), "."),
     (os.path.join(ROOT, "vdd.ps1"), "."),
     (os.path.join(ROOT, "display-setup.ps1"), "."),
+    (os.path.join(ROOT, "vdd-gpu.ps1"), "."),
 ]
 datas += collect_data_files("soundcard")          # its C headers, read at run time
 for pkg in ("aiohttp", "mss", "numpy", "pillow", "simplejpeg", "dxcam", "av", "soundcard", "pystray"):

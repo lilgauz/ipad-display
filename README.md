@@ -279,6 +279,27 @@ screens when that changes, so the app remembers a screen by what it is
 monitor is never picked by accident. Screen capture is capped at the iPad's
 60 frames a second, so a 144 or 240 Hz monitor costs no more than a 60 Hz one.
 
+### Running the iPad's screen on the Intel GPU
+
+On a laptop with an Intel and an NVIDIA GPU, the Virtual Display Driver draws
+the iPad's screen on the card with the most video memory (the NVIDIA one)
+unless told otherwise. With the laptop screen and two monitors on the NVIDIA
+card, put the iPad's screen on the Intel GPU instead: tray icon > **More** >
+**GPU that draws the iPad's screen** > **Intel GPU** (or run
+`screen-gpu.bat` from the source folder). It asks for admin once, changes only
+the `<gpu>` line of `C:\VirtualDisplayDriver\vdd_settings.xml` (a copy of the
+old file is kept as `vdd_settings.before-gpu.xml`), restarts the virtual
+screen, and restarts the app.
+
+The host then follows the screen: it captures on the Intel GPU, encodes video
+with Intel Quick Sync on that same GPU, and runs itself on the Intel GPU
+(Windows' per-app Graphics preference, which Windows needs before it lets a
+program capture a screen on the integrated GPU). Nothing goes across to the
+NVIDIA card, so it stays free for games. The log says which GPU it found,
+e.g. `[capture] The iPad's screen is drawn by Intel(R) Graphics ...`, and the
+self-test checks that video is encoded with Quick Sync. `screen-gpu.bat show`
+lists your GPUs and the current choice; `screen-gpu.bat auto` undoes it.
+
 ## Encrypted Wi-Fi, more iPads, iPhone and remote access
 
 - **Encrypted Wi-Fi:** the PC's window also shows an `https://…:8766`
