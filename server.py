@@ -66,6 +66,7 @@ import focus  # noqa: E402  (the app in front, for app-aware buttons)
 import ha  # noqa: E402  (Home Assistant buttons)
 import stats  # noqa: E402  (live tiles: CPU, GPU, now playing)
 import screens  # noqa: E402  (which screen is the iPad's, the laptop's, a monitor)
+import gpus  # noqa: E402  (which graphics card draws the iPad's screen)
 import tlsutil  # noqa: E402  (encrypted Wi-Fi)
 import clips  # noqa: E402  (replay clips from any clipping app)
 import obs  # noqa: E402  (OBS Studio buttons and tile)
@@ -129,6 +130,7 @@ def _load_dxcam():
 
 
 _DX_LOAD_LOCK = threading.Lock()
+_CARD = {}                    # the card drawing the streamed screen: {"name", "restart"}
 _WARMED = threading.Event()
 
 
@@ -142,7 +144,9 @@ def warm_for_ipad():
 
     def work():
         _load_dxcam()
-        if video.AVAILABLE:
+        # Loading NVIDIA's encoder driver wakes the NVIDIA card: not when the
+        # iPad's screen is drawn by the Intel one (Quick Sync encodes there).
+        if video.AVAILABLE and gpus.vdd_gpu_vendor() != "intel" and video.PREFER != "intel":
             video.warm()
     threading.Thread(target=work, daemon=True, name="warm").start()
 
@@ -638,7 +642,7 @@ def _park_take(w, h):
     video memory."""
     with _PARK_LOCK:
         for i, (enc, _) in enumerate(_PARKED):
-            if (enc.w, enc.h) == (w, h):
+            if (enc.w, enc.h) == (w, h) and getattr(enc, "prefer", None) == video.PREFER:
                 del _PARKED[i]
                 return enc
     return None
@@ -781,6 +785,7 @@ class Session:
                               f"{self.mon['left']},{self.mon['top']}), using GDI for now.")
                     return
                 d, o = found
+                self._note_card(fac, d)
                 self.grab = _grabber_get((d, o), lambda: dxcam.create(
                     device_idx=d, output_idx=o, output_color="BGRA", processor_backend="numpy"))
             self.grab_seq, self.grab_cap = self.grab.seq, self.grab.cap_total
@@ -790,8 +795,35 @@ class Session:
                 print("GPU capture is back on.")
             self.backend, self.dx_said = "GPU", None
         except Exception as e:
-            self._say(f"GPU capture unavailable, using GDI for now: {e}")
+            hint = ""
+            if _CARD.get("restart"):
+                hint = (" Windows only lets a program capture a screen on the Intel GPU when the program "
+                        "itself runs there; that is set now and takes effect when iPad Display restarts.")
+            self._say(f"GPU capture unavailable, using GDI for now: {e}.{hint}")
             self.grab = None
+
+    def _note_card(self, fac, d):
+        """The card that draws this screen: encode video there too, and on a
+        laptop with two GPUs run the host on it (see gpus.py)."""
+        try:
+            dev = fac.devices[d]
+            vend, name = gpus.vendor(dev.desc.VendorId), dev.desc.Description.strip()
+        except Exception:
+            return
+        video.PREFER = vend if vend in ("intel", "nvidia", "amd") else None
+        if _CARD.get("name") == name:
+            return
+        _CARD["name"] = name
+        try:
+            both = gpus.hybrid(fac.devices)
+        except Exception:
+            both = False
+        if both and gpus.set_preference(vend):
+            _CARD["restart"] = vend == "intel"
+        enc = {"intel": "Intel Quick Sync", "nvidia": "NVIDIA NVENC", "amd": "AMD AMF"}.get(vend, "the CPU")
+        extra = " The NVIDIA GPU isn't used for the iPad." if vend == "intel" and both else ""
+        print(f"[capture] The iPad's screen is drawn by {name}: capturing there and encoding video "
+              f"with {enc}.{extra}", flush=True)
 
     def _find_output(self, fac):
         m = self.mon

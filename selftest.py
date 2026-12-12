@@ -462,6 +462,17 @@ def section_bench(scr, quick):
                     op.update_desc()
                     rc = op.desc.DesktopCoordinates
                     if (rc.left, rc.top) == (mon["left"], mon["top"]):
+                        import gpus
+                        import video
+                        fac = getattr(dxcam, "__factory")
+                        card = fac.devices[d].desc
+                        vend = gpus.vendor(card.VendorId)
+                        video.PREFER = vend if vend in ("intel", "nvidia", "amd") else None
+                        out.update(card=card.Description.strip(), card_vendor=vend,
+                                   vdd_gpu=gpus.vdd_gpu(), gpu_pref=gpus.preference())
+                        say(f"  The iPad's screen is drawn by: {out['card']}  (driver setting: "
+                            f"{out['vdd_gpu'] or 'automatic'}; this program's Graphics preference: "
+                            f"{ {0: 'let Windows decide', 1: 'power saving', 2: 'high performance'}.get(out['gpu_pref'], '?') })")
                         cam = dxcam.create(device_idx=d, output_idx=o, output_color="BGRA",
                                            processor_backend="numpy")
             if cam is None:
@@ -518,6 +529,9 @@ def section_bench(scr, quick):
                        enc_p95_ms=round(pct(times[5:], 95), 2))
             say(f"  Video encode ({enc.name}): {out['enc_ms']} ms a frame (p95 {out['enc_p95_ms']})")
             result("hardware video encoder", enc.name.endswith(("nvenc", "amf", "qsv")), enc.name)
+            if out.get("card_vendor") == "intel":
+                result("video encoded on the same GPU as the iPad's screen (Quick Sync)",
+                       enc.name == "h264_qsv", enc.name)
             # A frame lasts 16.7 ms at 60 Hz and capture takes ~3 ms with dirty rects, so 12 ms still keeps up.
             result("video encode fits in a 60 fps frame", out["enc_p95_ms"] < 12,
                    f"p95 {out['enc_p95_ms']} ms (needs under 12)")
