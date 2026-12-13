@@ -1064,7 +1064,8 @@ class Session:
 
         def work():
             try:
-                enc = video.Encoder(w, h)
+                mon = {k: self.mon[k] for k in ("left", "top", "width", "height")} if self.mon else None
+                enc = video.open_encoder(w, h, mon)
             except Exception as e:
                 self._vready = e
                 return

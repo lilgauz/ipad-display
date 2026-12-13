@@ -15,6 +15,10 @@ datas = [
     (os.path.join(ROOT, "display-setup.ps1"), "."),
     (os.path.join(ROOT, "vdd-gpu.ps1"), "."),
 ]
+binaries = []
+_ipdenc = os.path.join(ROOT, "native", "ipdenc.exe")      # built by the workflow just before this
+if os.path.exists(_ipdenc):
+    binaries.append((_ipdenc, "."))
 datas += collect_data_files("soundcard")          # its C headers, read at run time
 for pkg in ("aiohttp", "mss", "numpy", "pillow", "simplejpeg", "dxcam", "av", "soundcard", "pystray"):
     try:
@@ -29,6 +33,7 @@ a = Analysis(  # noqa: F821
     [os.path.join(ROOT, "app.py")],
     pathex=[ROOT],
     datas=datas,
+    binaries=binaries,
     hiddenimports=hidden,
     excludes=["matplotlib", "pytest", "IPython", "pandas", "scipy", "PyQt5", "PySide6"],
     noarchive=False,
