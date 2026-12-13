@@ -11,6 +11,9 @@
 // over stdin/stdout:
 //   host -> helper: one byte per request: 'F' encode the newest frame,
 //                   'K' the same as a key frame, 'Q' quit.
+//                   The host may send the next request before the last
+//                   answer arrives; answers come back in order, and the
+//                   encoder works on more than one frame at a time.
 //   helper -> host: one packet per request: uint32 length (little endian),
 //                   uint8 flags (1 = key frame, 0x80 = info text), then the
 //                   H.264 Annex B bytes (SPS/PPS included on key frames).
@@ -33,6 +36,7 @@
 #include <strmif.h>
 #include <io.h>
 #include <fcntl.h>
+#include <process.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +45,8 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <deque>
+#include <algorithm>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -78,7 +84,7 @@ static void logf(const char* fmt, ...) {
 }
 
 #define CHECK(expr, code, what) do { HRESULT _hr = (expr); if (FAILED(_hr)) { \
-    logf("ipdenc: %s failed (0x%08lx)", what, (unsigned long)_hr); exit(code); } } while (0)
+    logf("ipdenc: %s failed (0x%08lx)", what, (unsigned long)_hr); _exit(code); } } while (0)
 
 static std::string narrow(const wchar_t* w) {
     char buf[512];
@@ -155,7 +161,7 @@ struct Capture {
                 if (r.left == o.left && r.top == o.top && r.right - r.left == o.width && r.bottom - r.top == o.height) {
                     if (d.Rotation != DXGI_MODE_ROTATION_IDENTITY && d.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED) {
                         logf("ipdenc: the screen is rotated; the host's own path handles that");
-                        exit(13);
+                        _exit(13);
                     }
                     CHECK(out->QueryInterface(__uuidof(IDXGIOutput1), (void**)&output), 11, "IDXGIOutput1");
                     adapter.p = ad.p; ad.p = nullptr;
@@ -254,7 +260,7 @@ struct Convert {
     Ptr<ID3D11VideoProcessor> vp;
     Ptr<ID3D11VideoProcessorInputView> inView;
     ID3D11Texture2D* inTex = nullptr;      // the texture inView was made for
-    static const int N = 3;                // NV12 surfaces in turn (the encoder may still read one)
+    static const int N = 6;                // NV12 surfaces in turn (the encoder may still read several)
     Ptr<ID3D11Texture2D> nv12[N];
     Ptr<ID3D11VideoProcessorOutputView> outView[N];
     int next = 0;
@@ -366,7 +372,7 @@ struct Encoder {
             CHECK(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
                             &in, &out, &acts, &n), 30, "MFTEnumEx");
         }
-        if (n == 0) { logf("ipdenc: no hardware H.264 encoder on this card"); exit(31); }
+        if (n == 0) { logf("ipdenc: no hardware H.264 encoder on this card"); _exit(31); }
         // Prefer the one from the card's own vendor, if the list isn't filtered already.
         wchar_t ven[16];
         swprintf(ven, 16, L"VEN_%04X", c.adesc.VendorId);
@@ -478,25 +484,15 @@ struct Encoder {
         }
     }
 
-    MediaEventType wait_event() {
-        Ptr<IMFMediaEvent> ev;
-        CHECK(events->GetEvent(0, &ev), 50, "GetEvent");
-        MediaEventType t = MEUnknown;
-        ev->GetType(&t);
-        HRESULT st = S_OK;
-        ev->GetStatus(&st);
-        if (FAILED(st)) { logf("ipdenc: encoder event %lu failed (0x%08lx)", (unsigned long)t, (unsigned long)st); exit(51); }
-        return t;
-    }
-
     static bool has_sps(const uint8_t* p, size_t n) {
         for (size_t i = 0; i + 3 < n; i++)
             if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1 && (p[i + 3] & 0x1F) == 7) return true;
         return false;
     }
 
-    // Encode one NV12 surface and send the packet.
-    void encode(ID3D11Texture2D* tex, bool key) {
+    // Hand one NV12 surface to the encoder; its packet comes back later
+    // with a METransformHaveOutput event.
+    void submit(ID3D11Texture2D* tex, bool key) {
         Ptr<IMFMediaBuffer> buf;
         CHECK(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), tex, 0, FALSE, &buf), 52, "MFCreateDXGISurfaceBuffer");
         Ptr<IMF2DBuffer> b2;
@@ -510,19 +506,8 @@ struct Encoder {
         s->SetSampleDuration(dur);
         t += dur;
         if (key && codec) setu(codec, CODECAPI_AVEncVideoForceKeyFrame, 1);
-
-        while (needInput == 0) {
-            MediaEventType e = wait_event();
-            if (e == METransformNeedInput) needInput++;
-            else if (e == METransformHaveOutput) drain_one(false);   // a late frame: drop it
-        }
         CHECK(mft->ProcessInput(inId, s, 0), 54, "ProcessInput");
         needInput--;
-        for (;;) {
-            MediaEventType e = wait_event();
-            if (e == METransformNeedInput) { needInput++; continue; }
-            if (e == METransformHaveOutput) { if (drain_one(true)) return; }
-        }
     }
 
     // ProcessOutput once; send it if asked. Returns true if a packet went out.
@@ -574,6 +559,70 @@ struct Encoder {
     }
 };
 
+// ------------------------------------------------------------------ events
+// The encoder's events arrive on a Media Foundation thread; the host's
+// requests on a stdin thread. Both wake the main thread, which does all the
+// D3D and encoder work, so one frame can be converted while the encoder is
+// still busy with the one before.
+struct Events : IMFAsyncCallback {
+    IMFMediaEventGenerator* gen = nullptr;
+    HANDLE wake = nullptr;
+    std::mutex m;
+    std::deque<MediaEventType> q;
+    HRESULT failed = S_OK;
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** pp) override {
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFAsyncCallback)) { *pp = this; return S_OK; }
+        *pp = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }     // lives for the whole run
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP GetParameters(DWORD*, DWORD*) override { return E_NOTIMPL; }
+    STDMETHODIMP Invoke(IMFAsyncResult* r) override {
+        Ptr<IMFMediaEvent> ev;
+        HRESULT hr = gen->EndGetEvent(r, &ev);
+        MediaEventType t = MEUnknown;
+        HRESULT st = S_OK;
+        if (SUCCEEDED(hr)) { ev->GetType(&t); ev->GetStatus(&st); }
+        {
+            std::lock_guard<std::mutex> l(m);
+            if (FAILED(hr)) failed = hr;
+            else if (FAILED(st)) failed = st;
+            else q.push_back(t);
+        }
+        if (SUCCEEDED(hr) && SUCCEEDED(st)) {
+            HRESULT b = gen->BeginGetEvent(this, nullptr);
+            if (FAILED(b)) { std::lock_guard<std::mutex> l(m); failed = b; }
+        }
+        SetEvent(wake);
+        return S_OK;
+    }
+    void start() { CHECK(gen->BeginGetEvent(this, nullptr), 50, "BeginGetEvent"); }
+};
+
+struct Requests {
+    HANDLE wake = nullptr;
+    std::mutex m;
+    std::deque<char> q;
+    bool quit = false;
+    void run() {
+        for (;;) {
+            int c = getchar();
+            std::lock_guard<std::mutex> l(m);
+            if (c == EOF || c == 'Q') { quit = true; SetEvent(wake); return; }
+            if (c == 'F' || c == 'K') { q.push_back((char)c); SetEvent(wake); }
+        }
+    }
+};
+
+static double now_ms() {
+    static LARGE_INTEGER f = [] { LARGE_INTEGER x; QueryPerformanceFrequency(&x); return x; }();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return c.QuadPart * 1000.0 / f.QuadPart;
+}
+
 // ------------------------------------------------------------------ main
 // Exit codes: 2 bad arguments, 3 screen not found, 10-14 capture setup,
 // 20-27 colour conversion, 30-57 encoder. The host falls back to its own path.
@@ -618,18 +667,79 @@ int main(int argc, char** argv) {
     send_info(info);
     logf("ipdenc: ready: %s", info);
 
+    Events evs;
+    evs.gen = enc.events;
+    evs.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    evs.start();
+    Requests reqs;
+    reqs.wake = evs.wake;
+    std::thread(&Requests::run, &reqs).detach();
+
+    const int MAX_IN_FLIGHT = Convert::N - 2;
+    std::deque<double> sentAt;            // when each frame in the encoder went in
+    double tTake = 0, tConv = 0, tEnc = 0, encMax = 0, nextLog = now_ms() + 5000;
+    long nStat = 0;
+    int deepest = 0;
     int code = 0;
     for (;;) {
-        int c = getchar();
-        if (c == EOF || c == 'Q') break;
-        if (c != 'F' && c != 'K') continue;
-        cap.take(cap.have ? 0 : 100);
-        if (cap.lost) { code = 16; break; }
-        if (!cap.have) { send_packet(nullptr, 0, 0); continue; }
-        ID3D11Texture2D* nv = conv.run(cap);
-        enc.encode(nv, c == 'K');
+        WaitForSingleObject(evs.wake, 100);
+        std::deque<MediaEventType> got;
+        HRESULT failed;
+        {
+            std::lock_guard<std::mutex> l(evs.m);
+            got.swap(evs.q);
+            failed = evs.failed;
+        }
+        if (FAILED(failed)) { logf("ipdenc: encoder event failed (0x%08lx)", (unsigned long)failed); code = 51; break; }
+        for (MediaEventType e : got) {
+            if (e == METransformNeedInput) enc.needInput++;
+            else if (e == METransformHaveOutput) {
+                if (enc.drain_one(!sentAt.empty()) && !sentAt.empty()) {
+                    double d = now_ms() - sentAt.front();
+                    sentAt.pop_front();
+                    tEnc += d; encMax = std::max(encMax, d); nStat++;
+                }
+            }
+        }
+        bool quit;
+        for (;;) {
+            char c = 0;
+            {
+                std::lock_guard<std::mutex> l(reqs.m);
+                quit = reqs.quit;
+                if (quit || reqs.q.empty() || enc.needInput <= 0 || (int)sentAt.size() >= MAX_IN_FLIGHT) break;
+                c = reqs.q.front();
+                reqs.q.pop_front();
+            }
+            double a = now_ms();
+            cap.take(cap.have ? 0 : 100);
+            double b = now_ms();
+            if (cap.lost) { code = 16; quit = true; break; }
+            if (!cap.have) {
+                if (sentAt.empty()) { send_packet(nullptr, 0, 0); continue; }
+                std::lock_guard<std::mutex> l(reqs.m);
+                reqs.q.push_front(c);     // answer in order: after the frames still in the encoder
+                break;
+            }
+            ID3D11Texture2D* nv = conv.run(cap);
+            double cc = now_ms();
+            enc.submit(nv, c == 'K');
+            sentAt.push_back(now_ms());
+            deepest = std::max(deepest, (int)sentAt.size());
+            tTake += b - a; tConv += cc - b;
+        }
+        if (quit) break;
+        double n = now_ms();
+        if (n >= nextLog && nStat > 0) {
+            logf("ipdenc: stats: %ld frames in 5 s, capture %.1f ms, convert %.1f ms, encode %.1f ms (max %.1f), up to %d at once",
+                 nStat, tTake / nStat, tConv / nStat, tEnc / nStat, encMax, deepest);
+            tTake = tConv = tEnc = encMax = 0; nStat = 0; deepest = 0;
+        }
+        if (n >= nextLog) nextLog = n + 5000;
     }
     enc.mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
     MFShutdown();
-    return code;
+    fflush(stdout);
+    _exit(code);           // not return: the stdin thread may be holding stdin's lock
+
 }

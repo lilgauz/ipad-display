@@ -8,6 +8,7 @@ an avcC "description", which is what WebCodecs' VideoDecoder expects."""
 from fractions import Fraction
 
 import importlib.util
+import os
 
 import numpy as np
 
@@ -264,6 +265,9 @@ def _to_avc(enc, data):
 
 
 # ------------------------------------------------------------------ native GPU encoder
+PIPELINE_STALE = 0.1                   # s: an owed frame older than this is dropped
+
+
 def native_exe():
     """native/ipdenc.exe (built by CI, shipped next to the app), or None."""
     import os
@@ -312,6 +316,8 @@ class NativeEncoder:
         self.pix = "gpu"
         self._q = queue.Queue()
         self._err = []
+        self._ahead = None                    # when the request still owed was sent
+        self.pipeline = os.environ.get("IPD_PIPELINE", "1") != "0"
         args = [exe, "--left", str(mon["left"]), "--top", str(mon["top"]),
                 "--width", str(mon["width"]), "--height", str(mon["height"]),
                 "--out-width", str(self.ow), "--out-height", str(self.oh),
@@ -374,9 +380,27 @@ class NativeEncoder:
         return item
 
     def encode(self, bgra, key=False):
+        """Asks for the newest frame and returns the oldest answer still owed.
+        While things keep moving, one request stays ahead in the helper, so it
+        converts and encodes the next frame while this one goes out (about one
+        frame of delay, nearly twice the frames). A key frame, or a request
+        left over from more than PIPELINE_STALE s ago, is answered directly."""
+        import time
+        now = time.perf_counter()
+        if self._ahead is not None and (key or now - self._ahead > PIPELINE_STALE):
+            self._get(2.0)                    # an old picture or not a key frame: drop it
+            self._ahead = None
         self.proc.stdin.write(b"K" if key else b"F")
         self.proc.stdin.flush()
-        flags, data = self._get(2.0)
+        if self._ahead is None:
+            flags, data = self._get(2.0)
+            if self.pipeline and not key:
+                self.proc.stdin.write(b"F")   # start the next one now
+                self.proc.stdin.flush()
+                self._ahead = time.perf_counter()
+        else:
+            flags, data = self._get(2.0)      # the one asked for last time
+            self._ahead = now                 # this call's request is now the one ahead
         if not data:
             return None, False
         return _to_avc(self, data)
