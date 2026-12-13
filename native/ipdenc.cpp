@@ -137,8 +137,8 @@ struct Capture {
     Ptr<IDXGIOutputDuplication> dup;
     Ptr<ID3D11Texture2D> latest;        // newest desktop picture (BGRA), a GPU copy
     DXGI_ADAPTER_DESC1 adesc{};
-    std::atomic<bool> have{false}, stop{false}, lost{false};
-    std::atomic<long> frames{0};
+    bool have = false, lost = false;
+    long frames = 0;
 
     bool find(const Opts& o) {
         Ptr<IDXGIFactory1> fac;
@@ -176,7 +176,7 @@ struct Capture {
             hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, fl + 1, 1,
                                    D3D11_SDK_VERSION, &dev, nullptr, &ctx);
         CHECK(hr, 12, "D3D11CreateDevice");
-        Ptr<ID3D10Multithread> mt;          // capture and encode threads share the context
+        Ptr<ID3D10Multithread> mt;          // Media Foundation uses the device from its own threads
         if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D10Multithread), (void**)&mt)))
             mt->SetMultithreadProtected(TRUE);
     }
@@ -200,32 +200,36 @@ struct Capture {
         CHECK(dev->CreateTexture2D(&d, nullptr, &latest), 14, "CreateTexture2D(latest)");
     }
 
-    void loop() {
-        while (!stop) {
+    // Take the newest picture, if there is one since the last call. Done on
+    // the encoding thread, right before converting: a separate capture thread
+    // blocked in AcquireNextFrame holds the device's lock and stalled the
+    // encoder for up to its whole timeout (350 ms a frame on a still screen).
+    // waitMs > 0 only until the first picture arrives.
+    void take(UINT waitMs) {
+        for (int attempt = 0; attempt < 3; attempt++) {
             if (!dup) {
                 HRESULT hr = duplicate();
                 if (FAILED(hr)) {
-                    if (hr == E_ACCESSDENIED || hr == DXGI_ERROR_UNSUPPORTED || hr == DXGI_ERROR_SESSION_DISCONNECTED) {
-                        Sleep(200);       // secure desktop (UAC), or not allowed right now: try again
-                        continue;
-                    }
+                    if (hr == E_ACCESSDENIED || hr == DXGI_ERROR_UNSUPPORTED || hr == DXGI_ERROR_SESSION_DISCONNECTED ||
+                        hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE)
+                        return;           // secure desktop (UAC) or busy: keep the last picture for now
                     logf("ipdenc: DuplicateOutput failed (0x%08lx)", (unsigned long)hr);
                     lost = true;
                     return;
                 }
+                waitMs = waitMs ? waitMs : 50;   // a new duplication hands over the current picture first
             }
             DXGI_OUTDUPL_FRAME_INFO info;
             Ptr<IDXGIResource> res;
-            HRESULT hr = dup->AcquireNextFrame(100, &info, &res);
-            if (hr == DXGI_ERROR_WAIT_TIMEOUT) continue;
-            if (hr == DXGI_ERROR_ACCESS_LOST) { dup.reset(); Sleep(20); continue; }
+            HRESULT hr = dup->AcquireNextFrame(waitMs, &info, &res);
+            if (hr == DXGI_ERROR_WAIT_TIMEOUT) return;          // nothing new: the last picture stands
+            if (hr == DXGI_ERROR_ACCESS_LOST) { dup.reset(); continue; }
             if (FAILED(hr)) {
                 logf("ipdenc: AcquireNextFrame failed (0x%08lx)", (unsigned long)hr);
                 dup.reset();
-                Sleep(50);
                 continue;
             }
-            if (info.LastPresentTime.QuadPart != 0) {        // a new picture, not only the pointer
+            if (info.LastPresentTime.QuadPart != 0 || !have) {   // a new picture, not only the pointer
                 Ptr<ID3D11Texture2D> tex;
                 if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex))) {
                     D3D11_TEXTURE2D_DESC d;
@@ -237,6 +241,7 @@ struct Capture {
                 }
             }
             dup->ReleaseFrame();
+            return;
         }
     }
 };
@@ -572,7 +577,21 @@ struct Encoder {
 // ------------------------------------------------------------------ main
 // Exit codes: 2 bad arguments, 3 screen not found, 10-14 capture setup,
 // 20-27 colour conversion, 30-57 encoder. The host falls back to its own path.
+// Without this, Windows shows a program that isn't DPI-aware every screen at
+// its scaled size (2360x1640 at 150% looks like 1573x1093), and the screen
+// the host asks for (in real pixels) isn't found.
+static void dpi_aware() {
+    HMODULE u = GetModuleHandleW(L"user32.dll");
+    typedef BOOL(WINAPI * Ctx)(HANDLE);
+    Ctx set = u ? (Ctx)(void*)GetProcAddress(u, "SetProcessDpiAwarenessContext") : nullptr;
+    if (set && set((HANDLE)-4)) return;                     // per-monitor v2 (Windows 10 1703+)
+    typedef BOOL(WINAPI * Old)();
+    Old old = u ? (Old)(void*)GetProcAddress(u, "SetProcessDPIAware") : nullptr;
+    if (old) old();
+}
+
 int main(int argc, char** argv) {
+    dpi_aware();
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stdin), _O_BINARY);
     Opts o = parse(argc, argv);
@@ -591,8 +610,7 @@ int main(int argc, char** argv) {
     Encoder enc;
     enc.init(cap, o);
 
-    std::thread grabber([&] { cap.loop(); });
-    for (int i = 0; i < 100 && !cap.have && !cap.lost; i++) Sleep(10);   // first picture (or a still screen)
+    cap.take(200);                        // the first picture
 
     char info[512];
     snprintf(info, sizeof(info), "{\"adapter\": \"%s\", \"vendor\": %u, \"encoder\": \"%s\", \"size\": [%d, %d]}",
@@ -605,19 +623,12 @@ int main(int argc, char** argv) {
         int c = getchar();
         if (c == EOF || c == 'Q') break;
         if (c != 'F' && c != 'K') continue;
+        cap.take(cap.have ? 0 : 100);
         if (cap.lost) { code = 16; break; }
-        if (!cap.have) {
-            // Nothing captured yet (a still screen since we started): ask
-            // DXGI for a fresh duplication, which delivers the current picture.
-            cap.dup.reset();
-            for (int i = 0; i < 50 && !cap.have; i++) Sleep(10);
-            if (!cap.have) { send_packet(nullptr, 0, 0); continue; }
-        }
+        if (!cap.have) { send_packet(nullptr, 0, 0); continue; }
         ID3D11Texture2D* nv = conv.run(cap);
         enc.encode(nv, c == 'K');
     }
-    cap.stop = true;
-    grabber.join();
     enc.mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
     MFShutdown();
     return code;

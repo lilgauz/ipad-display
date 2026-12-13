@@ -80,7 +80,8 @@ def choice():
 
 
 def scale_setting():
-    """'half' (default): moving content is encoded at half width and height,
+    """'auto' (default): full size on the GPU path (NativeEncoder, fast enough),
+    half size on the others. 'half': moving content is encoded at half width and height,
     a quarter of the pixels, so capture-to-iPad keeps up at 60 fps; the iPad
     stretches it to full size and the host re-sends the touched area sharp
     once it stops moving. 'full': encode every pixel (sharper while moving,
@@ -91,9 +92,9 @@ def scale_setting():
         return env
     try:
         import hostsettings
-        return str(hostsettings.get("video_size") or "half").lower()
+        return str(hostsettings.get("video_size") or "auto").lower()
     except Exception:
-        return "half"
+        return "auto"
 
 
 def order(prefer=None, pick=None):
@@ -167,7 +168,7 @@ class Encoder:
             raise RuntimeError("PyAV (the 'av' package) is not installed")
         self.w, self.h = width, height                 # the captured screen
         self.size = scale_setting()
-        if self.size == "half" and width >= 1600:
+        if self.size in ("half", "auto") and width >= 1600:
             self.ow, self.oh = (width // 2) & ~1, (height // 2) & ~1
         else:
             self.ow, self.oh = width & ~1, height & ~1  # what goes into the encoder
@@ -301,7 +302,7 @@ class NativeEncoder:
             raise RuntimeError(_NATIVE_BAD[key])
         self.w, self.h = width, height
         self.size = scale_setting()
-        if self.size == "half" and width >= 1600:
+        if self.size == "half" and width >= 1600:          # "auto": full size, the GPU does it easily
             self.ow, self.oh = (width // 2) & ~1, (height // 2) & ~1
         else:
             self.ow, self.oh = width & ~1, height & ~1
@@ -385,14 +386,29 @@ class NativeEncoder:
             self._counted = False
             _OPEN[0] -= 1
         p = getattr(self, "proc", None)
-        if p is None or p.poll() is not None:
+        if p is None:
+            return
+        if p.poll() is not None:
+            for f in (p.stdin, p.stdout, p.stderr):
+                try:
+                    f.close()
+                except Exception:
+                    pass
             return
         try:
             p.stdin.write(b"Q")
             p.stdin.flush()
             p.wait(timeout=1.0)
         except Exception:
-            p.kill()
+            try:
+                p.kill()
+            except Exception:
+                pass
+        for f in (p.stdin, p.stdout, p.stderr):
+            try:
+                f.close()
+            except Exception:
+                pass
 
 
 def open_encoder(width, height, mon=None, verbose=True):

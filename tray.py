@@ -128,9 +128,10 @@ class Tray:
                 print(f"[tray] video while moving -> {value}", flush=True)
                 icon.update_menu()
             return pystray.MenuItem(label, act, radio=True,
-                                    checked=lambda item: (hostsettings.get("video_size") or "half") == value)
+                                    checked=lambda item: (hostsettings.get("video_size") or "auto") == value)
 
         size_menu = pystray.Menu(
+            size_item("Automatic (full size with the GPU encoder, else half)", "auto"),
             size_item("Smooth (half size while moving, sharp when it stops)", "half"),
             size_item("Sharp (full size, needs a fast PC)", "full"),
         )
