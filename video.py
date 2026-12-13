@@ -235,17 +235,7 @@ class Encoder:
         data = b"".join(bytes(p) for p in self.ctx.encode(frame))
         if not data:
             return None, False
-        nals = _nals(data)
-        is_key = any((n[0] & 0x1F) == 5 for n in nals)
-        sps = next((n for n in nals if (n[0] & 0x1F) == 7), None)
-        pps = next((n for n in nals if (n[0] & 0x1F) == 8), None)
-        if sps and pps:
-            avcc = (bytes([1, sps[1], sps[2], sps[3], 0xFF, 0xE1]) + len(sps).to_bytes(2, "big") + sps
-                    + b"\x01" + len(pps).to_bytes(2, "big") + pps)
-            self.config = (f"avc1.{sps[1]:02x}{sps[2]:02x}{sps[3]:02x}", avcc)
-        body = b"".join(len(n).to_bytes(4, "big") + n for n in nals
-                        if (n[0] & 0x1F) not in (7, 8, 9))       # SPS/PPS go in avcC; drop AUDs
-        return body, is_key
+        return _to_avc(self, data)
 
     def close(self):
         if getattr(self, "_counted", False):
@@ -255,6 +245,169 @@ class Encoder:
             self.ctx.close()
         except Exception:
             pass
+
+
+def _to_avc(enc, data):
+    """Annex B -> (AVC body, is_key); keeps enc.config (codec, avcC) up to date."""
+    nals = _nals(data)
+    is_key = any((n[0] & 0x1F) == 5 for n in nals)
+    sps = next((n for n in nals if (n[0] & 0x1F) == 7), None)
+    pps = next((n for n in nals if (n[0] & 0x1F) == 8), None)
+    if sps and pps:
+        avcc = (bytes([1, sps[1], sps[2], sps[3], 0xFF, 0xE1]) + len(sps).to_bytes(2, "big") + sps
+                + b"\x01" + len(pps).to_bytes(2, "big") + pps)
+        enc.config = (f"avc1.{sps[1]:02x}{sps[2]:02x}{sps[3]:02x}", avcc)
+    body = b"".join(len(n).to_bytes(4, "big") + n for n in nals
+                    if (n[0] & 0x1F) not in (7, 8, 9))       # SPS/PPS go in avcC; drop AUDs
+    return body, is_key
+
+
+# ------------------------------------------------------------------ native GPU encoder
+def native_exe():
+    """native/ipdenc.exe (built by CI, shipped next to the app), or None."""
+    import os
+    import sys
+    if sys.platform != "win32" or os.environ.get("IPD_NATIVE") == "0":
+        return None
+    try:
+        import apppaths
+        cands = [apppaths.app("ipdenc.exe"), apppaths.app(os.path.join("native", "ipdenc.exe"))]
+    except Exception:
+        here = os.path.dirname(os.path.abspath(__file__))
+        cands = [os.path.join(here, "ipdenc.exe"), os.path.join(here, "native", "ipdenc.exe")]
+    return next((p for p in cands if os.path.exists(p)), None)
+
+
+_NATIVE_BAD = {}         # screen rect -> why the helper failed there (don't retry every motion)
+
+
+class NativeEncoder:
+    """The same interface as Encoder, but the frames never come through Python:
+    ipdenc.exe captures the screen itself, converts and shrinks it on the GPU
+    and encodes it with that GPU's hardware encoder (see native/ipdenc.cpp).
+    encode() ignores the array it's given and asks the helper for the newest
+    frame, which is the one the caller just saw change."""
+
+    def __init__(self, width, height, mon, fps=60, verbose=True):
+        import json
+        import queue
+        import subprocess
+        import threading
+        exe = native_exe()
+        if not exe:
+            raise RuntimeError("ipdenc.exe isn't there")
+        key = (mon["left"], mon["top"], mon["width"], mon["height"])
+        if key in _NATIVE_BAD:
+            raise RuntimeError(_NATIVE_BAD[key])
+        self.w, self.h = width, height
+        self.size = scale_setting()
+        if self.size == "half" and width >= 1600:
+            self.ow, self.oh = (width // 2) & ~1, (height // 2) & ~1
+        else:
+            self.ow, self.oh = width & ~1, height & ~1
+        self.scaled = (self.ow, self.oh) != (width, height)
+        self.prefer, self.choice = PREFER, choice()
+        self.config, self.ctx = None, None
+        self.pix = "gpu"
+        self._q = queue.Queue()
+        self._err = []
+        args = [exe, "--left", str(mon["left"]), "--top", str(mon["top"]),
+                "--width", str(mon["width"]), "--height", str(mon["height"]),
+                "--out-width", str(self.ow), "--out-height", str(self.oh),
+                "--fps", str(fps), "--bitrate", "20000000"]
+        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     creationflags=0x08000000)      # CREATE_NO_WINDOW
+        threading.Thread(target=self._read, daemon=True, name="ipdenc-out").start()
+        threading.Thread(target=self._read_err, daemon=True, name="ipdenc-err").start()
+        try:
+            flags, data = self._get(8.0)
+            if not flags & 0x80:
+                raise RuntimeError("no hello from ipdenc")
+            self.info = json.loads(data.decode("utf-8", "replace"))
+            self.name = "gpu:" + (self.info.get("encoder") or "Media Foundation")
+            body, is_key = self.encode(None, key=True)
+            if not self.config:
+                raise RuntimeError("the first key frame had no SPS/PPS")
+        except Exception as e:
+            self.close()
+            why = f"{e}; {' / '.join(self._err[-3:])}".strip("; /")
+            _NATIVE_BAD[key] = why
+            raise RuntimeError(why)
+        _OPEN[0] += 1
+        self._counted = True
+        if verbose:
+            print(f"[video] H.264 on the GPU without copies: {self.info.get('adapter')} capturing, "
+                  f"{self.info.get('encoder')} encoding at {self.ow}x{self.oh}"
+                  + (f" (half size of {width}x{height} while moving)" if self.scaled else ""), flush=True)
+
+    def _read(self):
+        import struct
+        out = self.proc.stdout
+        try:
+            while True:
+                head = out.read(5)
+                if len(head) < 5:
+                    break
+                n, flags = struct.unpack("<IB", head)
+                data = out.read(n) if n else b""
+                self._q.put((flags, data))
+        finally:
+            self._q.put(None)
+
+    def _read_err(self):
+        for line in self.proc.stderr:
+            text = line.decode("utf-8", "replace").strip()
+            if text:
+                self._err.append(text)
+                if "ready" not in text:
+                    print(f"[video] {text}", flush=True)
+
+    def _get(self, timeout):
+        import queue
+        try:
+            item = self._q.get(timeout=timeout)
+        except queue.Empty:
+            raise RuntimeError(f"ipdenc didn't answer in {timeout:.1f} s")
+        if item is None:
+            raise RuntimeError(f"ipdenc stopped (exit {self.proc.poll()})")
+        return item
+
+    def encode(self, bgra, key=False):
+        self.proc.stdin.write(b"K" if key else b"F")
+        self.proc.stdin.flush()
+        flags, data = self._get(2.0)
+        if not data:
+            return None, False
+        return _to_avc(self, data)
+
+    def close(self):
+        if getattr(self, "_counted", False):
+            self._counted = False
+            _OPEN[0] -= 1
+        p = getattr(self, "proc", None)
+        if p is None or p.poll() is not None:
+            return
+        try:
+            p.stdin.write(b"Q")
+            p.stdin.flush()
+            p.wait(timeout=1.0)
+        except Exception:
+            p.kill()
+
+
+def open_encoder(width, height, mon=None, verbose=True):
+    """The fastest encoder that works: the native GPU one when the setting
+    allows it (auto, or the screen card's own family), else Encoder."""
+    pick = choice()
+    own = {"intel": "qsv", "nvidia": "nvenc", "amd": "amf"}.get(PREFER or "")
+    if mon is not None and native_exe() and (pick == "auto" or pick == own):
+        try:
+            return NativeEncoder(width, height, mon, verbose=verbose)
+        except Exception as e:
+            if verbose:
+                print(f"[video] GPU encoder without copies isn't available here ({e}); "
+                      "using the usual one.", flush=True)
+    return Encoder(width, height, verbose=verbose)
 
 
 _THREADS = [None]

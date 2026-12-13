@@ -537,9 +537,28 @@ def section_bench(scr, quick):
             enc.close()
             timed[pick] = (round(statistics.mean(times[5:]), 2), round(pct(times[5:], 95), 2))
             say(f"  Video encode ({enc.name}): {timed[pick][0]} ms a frame (p95 {timed[pick][1]})")
+        if video.native_exe():
+            # The GPU path: the helper captures, converts and encodes the live
+            # screen itself (the motion window keeps it changing), so this is
+            # the whole capture-to-packet time, not just the encoder.
+            try:
+                enc = video.NativeEncoder(w2, h2, box, verbose=False)
+                times = []
+                for i in range(90 if not quick else 45):
+                    t = time.perf_counter()
+                    enc.encode(None)
+                    times.append((time.perf_counter() - t) * 1000)
+                    time.sleep(0.008)
+                enc.close()
+                timed["gpu"] = (round(statistics.mean(times[5:]), 2), round(pct(times[5:], 95), 2))
+                say(f"  Video, GPU path without copies ({enc.name}, {enc.ow}x{enc.oh}): capture + encode "
+                    f"{timed['gpu'][0]} ms a frame (p95 {timed['gpu'][1]})")
+                result("GPU video path (ipdenc) works", True, enc.name)
+            except Exception as e:
+                result("GPU video path (ipdenc) works", False, str(e)[:200])
         out["enc_each"] = timed
         try:
-            enc = video.Encoder(w2, h2, verbose=False)
+            enc = video.open_encoder(w2, h2, box, verbose=False)
             times = []
             for i in range(120 if not quick else 60):
                 f2[:, :, 0] = (i * 3) % 255                      # change every frame
@@ -551,7 +570,8 @@ def section_bench(scr, quick):
                        enc_p95_ms=round(pct(times[5:], 95), 2), enc_setting=video.choice())
             say(f"  Video encode, as the host uses it (setting '{out['enc_setting']}', {enc.name}): "
                 f"{out['enc_ms']} ms a frame (p95 {out['enc_p95_ms']})")
-            result("hardware video encoder", enc.name.endswith(("nvenc", "amf", "qsv")), enc.name)
+            result("hardware video encoder", enc.name.startswith("gpu:") or enc.name.endswith(("nvenc", "amf", "qsv")),
+                   enc.name)
             # A frame lasts 16.7 ms at 60 Hz and capture takes ~3 ms with dirty rects, so 12 ms still keeps up.
             result("video encode fits in a 60 fps frame", out["enc_p95_ms"] < 12,
                    f"p95 {out['enc_p95_ms']} ms (needs under 12)")

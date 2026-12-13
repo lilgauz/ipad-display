@@ -31,3 +31,5 @@ dist/
 updates/
 import-check.txt
 .moved-in
+native/*.exe
+native/*.obj
