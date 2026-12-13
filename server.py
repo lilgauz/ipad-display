@@ -67,6 +67,7 @@ import ha  # noqa: E402  (Home Assistant buttons)
 import stats  # noqa: E402  (live tiles: CPU, GPU, now playing)
 import screens  # noqa: E402  (which screen is the iPad's, the laptop's, a monitor)
 import gpus  # noqa: E402  (which graphics card draws the iPad's screen)
+hostsettings.register({"video_encoder": "auto"})   # auto | qsv | nvenc (tray > More > Video encoder)
 import tlsutil  # noqa: E402  (encrypted Wi-Fi)
 import clips  # noqa: E402  (replay clips from any clipping app)
 import obs  # noqa: E402  (OBS Studio buttons and tile)
@@ -145,8 +146,8 @@ def warm_for_ipad():
     def work():
         _load_dxcam()
         # Loading NVIDIA's encoder driver wakes the NVIDIA card: not when the
-        # iPad's screen is drawn by the Intel one (Quick Sync encodes there).
-        if video.AVAILABLE and gpus.vdd_gpu_vendor() != "intel" and video.PREFER != "intel":
+        # encoder is set to Intel Quick Sync only.
+        if video.AVAILABLE and video.choice() != "qsv":
             video.warm()
     threading.Thread(target=work, daemon=True, name="warm").start()
 
@@ -642,7 +643,8 @@ def _park_take(w, h):
     video memory."""
     with _PARK_LOCK:
         for i, (enc, _) in enumerate(_PARKED):
-            if (enc.w, enc.h) == (w, h) and getattr(enc, "prefer", None) == video.PREFER:
+            if (enc.w, enc.h) == (w, h) and getattr(enc, "prefer", None) == video.PREFER \
+                    and getattr(enc, "choice", None) == video.choice():
                 del _PARKED[i]
                 return enc
     return None
@@ -820,10 +822,8 @@ class Session:
             both = False
         if both and gpus.set_preference(vend):
             _CARD["restart"] = vend == "intel"
-        enc = {"intel": "Intel Quick Sync", "nvidia": "NVIDIA NVENC", "amd": "AMD AMF"}.get(vend, "the CPU")
-        extra = " The NVIDIA GPU isn't used for the iPad." if vend == "intel" and both else ""
-        print(f"[capture] The iPad's screen is drawn by {name}: capturing there and encoding video "
-              f"with {enc}.{extra}", flush=True)
+        print(f"[capture] The iPad's screen is drawn by {name}: capturing there "
+              f"(video encoder setting: {video.choice()}).", flush=True)
 
     def _find_output(self, fac):
         m = self.mon
@@ -1097,6 +1097,12 @@ class Session:
             return None
         h, w = arr.shape[:2]
         self._vrest = False
+        now = time.perf_counter()
+        if self.video is not None and now >= getattr(self, "_vchoice_at", 0):
+            self._vchoice_at = now + 2.0      # the encoder setting changed (tray): reopen with the new one
+            if self.video.choice != video.choice():
+                self.video.close()
+                self.video, self._vprep = None, None
         try:
             if self.video is None or (self.video.w, self.video.h) != (w, h):
                 ready, self._vready = getattr(self, "_vready", None), None

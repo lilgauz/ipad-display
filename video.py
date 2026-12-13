@@ -47,8 +47,8 @@ CANDIDATES = [
     # fixed-function encoder (the only one on some recent Intel chips) and the
     # "display remoting" scenario is Intel's own setting for streaming a screen.
     # If a driver refuses an option, the next line tries with fewer.
-    ("h264_qsv", "nv12", dict(_QSV, low_power="1", global_quality="23")),
-    ("h264_qsv", "nv12", dict(_QSV, global_quality="23")),
+    ("h264_qsv", "nv12", dict(_QSV, low_power="1", global_quality="20")),
+    ("h264_qsv", "nv12", dict(_QSV, global_quality="20")),
     ("h264_qsv", "nv12", _QSV),
     ("libx264", "yuv420p", {"preset": "ultrafast", "tune": "zerolatency", "crf": "21",
                             "bf": "0", "rc-lookahead": "0"}),
@@ -56,21 +56,43 @@ CANDIDATES = [
 
 
 # The card that draws the screen being streamed ("intel", "nvidia", "amd" or
-# None): its own encoder is tried first, so frames stay on that card and, with
-# the iPad's screen on the Intel GPU, the NVIDIA card is left alone for games.
-# Set by the host when it finds the screen; IPD_ENCODER=qsv/nvenc/amf/x264 overrides.
+# None): its own encoder is the next choice after NVENC (or the only GPU one
+# with the "qsv" setting, which leaves the NVIDIA card alone entirely).
+# Set by the host when it finds the screen. See choice() and order().
 PREFER = None
 _FAMILY = {"intel": "h264_qsv", "nvidia": "h264_nvenc", "amd": "h264_amf", "cpu": "libx264",
            "qsv": "h264_qsv", "nvenc": "h264_nvenc", "amf": "h264_amf", "x264": "libx264"}
 
 
-def order(prefer=None):
-    """The encoders to try, the screen's own card first."""
+def choice():
+    """The encoder setting: "auto" (NVIDIA NVENC when there is one, else the
+    screen's own card), "qsv" (Intel Quick Sync only, the NVIDIA card is never
+    used) or "nvenc". Tray > More > Video encoder; IPD_ENCODER overrides."""
     import os
-    fam = _FAMILY.get((os.environ.get("IPD_ENCODER") or prefer or "").lower())
-    if not fam:
-        return list(CANDIDATES)
-    return [c for c in CANDIDATES if c[0] == fam] + [c for c in CANDIDATES if c[0] != fam]
+    env = (os.environ.get("IPD_ENCODER") or "").lower()
+    if env:
+        return env
+    try:
+        import hostsettings
+        return str(hostsettings.get("video_encoder") or "auto").lower()
+    except Exception:
+        return "auto"
+
+
+def order(prefer=None, pick=None):
+    """The encoders to try, in order.
+
+    NVENC goes first in "auto" even when Intel draws the screen: it takes the
+    captured BGRA as it is (~6 ms a frame), while Quick Sync needs a CPU
+    conversion to NV12 first (~23 ms a frame together on a busy laptop, too
+    slow for 60 fps). NVENC is its own chip on the card, separate from the
+    part that runs games."""
+    pick = choice() if pick is None else pick
+    first = [_FAMILY[pick]] if pick in _FAMILY else ["h264_nvenc", _FAMILY.get(prefer or "", "")]
+    out = []
+    for fam in first:
+        out += [c for c in CANDIDATES if c[0] == fam and c not in out]
+    return out + [c for c in CANDIDATES if c not in out]
 
 
 def warm():
@@ -123,7 +145,7 @@ def open_count():
 
 
 class Encoder:
-    def __init__(self, width, height, fps=60, verbose=True, prefer=None):
+    def __init__(self, width, height, fps=60, verbose=True, prefer=None, pick=None, only=False):
         if not AVAILABLE:
             raise RuntimeError("PyAV (the 'av' package) is not installed")
         self.w, self.h = width, height
@@ -131,8 +153,12 @@ class Encoder:
         self.config = None          # (codec string, avcC bytes) once known
         self.ctx = None
         self.prefer = PREFER if prefer is None else prefer
+        self.choice = choice() if pick is None else pick
         errors = []
-        for name, pix, opts in order(self.prefer):
+        cands = order(self.prefer, self.choice)
+        if only:                               # the self-test times one encoder at a time
+            cands = [c for c in cands if c[0] == _FAMILY.get(self.choice)]
+        for name, pix, opts in cands:
             try:
                 ctx = av.CodecContext.create(name, "w")
                 ctx.width, ctx.height = width, height
@@ -210,7 +236,7 @@ def _convert(frame, pix):
     threads (one thread takes ~5 ms at 2360x1640; four ~3 ms)."""
     if _THREADS[0] is None:
         import os
-        _THREADS[0] = max(1, min(4, (os.cpu_count() or 2) // 4))
+        _THREADS[0] = max(1, min(8, (os.cpu_count() or 2) // 3))
     if _THREADS[0] > 1:
         try:
             return frame.reformat(format=pix, threads=_THREADS[0])

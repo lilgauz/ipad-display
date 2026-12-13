@@ -109,6 +109,19 @@ class Tray:
             gpu_item("Automatic (driver's choice)", "auto"),
         )
 
+        def enc_item(label, value):
+            def act(icon, item):
+                hostsettings.update({"video_encoder": value})
+                print(f"[tray] video encoder -> {value}", flush=True)
+                icon.update_menu()
+            return pystray.MenuItem(label, act, radio=True,
+                                    checked=lambda item: (hostsettings.get("video_encoder") or "auto") == value)
+
+        enc_menu = pystray.Menu(
+            enc_item("Automatic (NVIDIA's video chip, smoothest)", "auto"),
+            enc_item("Intel Quick Sync only (NVIDIA card never used)", "qsv"),
+        )
+
         version = (f"Version {apppaths.VERSION} (build {apppaths.BUILD})" if apppaths.FROZEN
                    else "Running from the source folder")
         frozen = apppaths.FROZEN
@@ -122,6 +135,7 @@ class Tray:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Set up the automatic iPad screen (admin)...", bg(screen_setup), visible=frozen),
             pystray.MenuItem("GPU that draws the iPad's screen (admin)", gpu_menu, visible=frozen),
+            pystray.MenuItem("Video encoder", enc_menu),
             pystray.MenuItem("Run the self-test", lambda icon, item: desktop.launch_tool("--selftest")),
             pystray.MenuItem("GPU check", lambda icon, item: desktop.launch_tool("--gpu-check")),
         )

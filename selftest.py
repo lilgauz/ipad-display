@@ -515,23 +515,43 @@ def section_bench(scr, quick):
             say(f"  JPEG (whole screen): {out['jpeg_ms']} ms")
         except Exception as e:
             say(f"  JPEG: {e}")
+        import video
+        w2, h2 = mon["width"] - mon["width"] % 2, mon["height"] - mon["height"] % 2
+        f2 = np.ascontiguousarray(frame[:h2, :w2])
+        timed = {}
+        # Time each hardware encoder on its own (both, when the iPad's screen is
+        # on the Intel GPU), then the one the host will actually use.
+        picks = ["nvenc", "qsv"] if out.get("card_vendor") == "intel" else []
+        for pick in picks:
+            try:
+                enc = video.Encoder(w2, h2, verbose=False, pick=pick, only=True)
+            except Exception as e:
+                say(f"  Video encode ({pick}): not available ({str(e)[:120]})")
+                continue
+            times = []
+            for i in range(90 if not quick else 45):
+                f2[:, :, 0] = (i * 3) % 255
+                t = time.perf_counter()
+                enc.encode(f2)
+                times.append((time.perf_counter() - t) * 1000)
+            enc.close()
+            timed[pick] = (round(statistics.mean(times[5:]), 2), round(pct(times[5:], 95), 2))
+            say(f"  Video encode ({enc.name}): {timed[pick][0]} ms a frame (p95 {timed[pick][1]})")
+        out["enc_each"] = timed
         try:
-            import video
-            enc = video.Encoder(mon["width"] - mon["width"] % 2, mon["height"] - mon["height"] % 2, verbose=False)
-            f2 = np.ascontiguousarray(frame[: enc.h, : enc.w])
+            enc = video.Encoder(w2, h2, verbose=False)
             times = []
             for i in range(120 if not quick else 60):
                 f2[:, :, 0] = (i * 3) % 255                      # change every frame
                 t = time.perf_counter()
                 enc.encode(f2)
                 times.append((time.perf_counter() - t) * 1000)
+            enc.close()
             out.update(encoder=enc.name, enc_ms=round(statistics.mean(times[5:]), 2),
-                       enc_p95_ms=round(pct(times[5:], 95), 2))
-            say(f"  Video encode ({enc.name}): {out['enc_ms']} ms a frame (p95 {out['enc_p95_ms']})")
+                       enc_p95_ms=round(pct(times[5:], 95), 2), enc_setting=video.choice())
+            say(f"  Video encode, as the host uses it (setting '{out['enc_setting']}', {enc.name}): "
+                f"{out['enc_ms']} ms a frame (p95 {out['enc_p95_ms']})")
             result("hardware video encoder", enc.name.endswith(("nvenc", "amf", "qsv")), enc.name)
-            if out.get("card_vendor") == "intel":
-                result("video encoded on the same GPU as the iPad's screen (Quick Sync)",
-                       enc.name == "h264_qsv", enc.name)
             # A frame lasts 16.7 ms at 60 Hz and capture takes ~3 ms with dirty rects, so 12 ms still keeps up.
             result("video encode fits in a 60 fps frame", out["enc_p95_ms"] < 12,
                    f"p95 {out['enc_p95_ms']} ms (needs under 12)")

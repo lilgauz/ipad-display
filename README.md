@@ -291,11 +291,15 @@ the `<gpu>` line of `C:\VirtualDisplayDriver\vdd_settings.xml` (a copy of the
 old file is kept as `vdd_settings.before-gpu.xml`), restarts the virtual
 screen, and restarts the app.
 
-The host then follows the screen: it captures on the Intel GPU, encodes video
-with Intel Quick Sync on that same GPU, and runs itself on the Intel GPU
-(Windows' per-app Graphics preference, which Windows needs before it lets a
-program capture a screen on the integrated GPU). Nothing goes across to the
-NVIDIA card, so it stays free for games. The log says which GPU it found,
+The host then follows the screen: it captures on the Intel GPU and runs
+itself there (Windows' per-app Graphics preference, which Windows needs
+before it lets a program capture a screen on the integrated GPU). Video is
+encoded by NVIDIA's video chip (NVENC) by default: it's a separate chip from
+the part that runs games and takes the captured picture as it is (~6 ms a
+frame), while Intel Quick Sync first needs a CPU colour conversion (~20+ ms a
+frame on a busy laptop, too slow for 60 fps). To keep the NVIDIA card
+completely out of it, pick tray > More > **Video encoder** > **Intel Quick
+Sync only**; the self-test times both. The log says which GPU it found,
 e.g. `[capture] The iPad's screen is drawn by Intel(R) Graphics ...`, and the
 self-test checks that video is encoded with Quick Sync. `screen-gpu.bat show`
 lists your GPUs and the current choice; `screen-gpu.bat auto` undoes it.
