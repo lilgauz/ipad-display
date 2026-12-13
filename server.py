@@ -67,7 +67,8 @@ import ha  # noqa: E402  (Home Assistant buttons)
 import stats  # noqa: E402  (live tiles: CPU, GPU, now playing)
 import screens  # noqa: E402  (which screen is the iPad's, the laptop's, a monitor)
 import gpus  # noqa: E402  (which graphics card draws the iPad's screen)
-hostsettings.register({"video_encoder": "auto"})   # auto | qsv | nvenc (tray > More > Video encoder)
+hostsettings.register({"video_encoder": "auto",    # auto | qsv | nvenc (tray > More > Video encoder)
+                       "video_size": "half"})      # half | full: moving content's size (tray > More > Video while moving)
 import tlsutil  # noqa: E402  (encrypted Wi-Fi)
 import clips  # noqa: E402  (replay clips from any clipping app)
 import obs  # noqa: E402  (OBS Studio buttons and tile)
@@ -644,7 +645,8 @@ def _park_take(w, h):
     with _PARK_LOCK:
         for i, (enc, _) in enumerate(_PARKED):
             if (enc.w, enc.h) == (w, h) and getattr(enc, "prefer", None) == video.PREFER \
-                    and getattr(enc, "choice", None) == video.choice():
+                    and getattr(enc, "choice", None) == video.choice() \
+                    and getattr(enc, "size", None) == video.scale_setting():
                 del _PARKED[i]
                 return enc
     return None
@@ -1100,7 +1102,7 @@ class Session:
         now = time.perf_counter()
         if self.video is not None and now >= getattr(self, "_vchoice_at", 0):
             self._vchoice_at = now + 2.0      # the encoder setting changed (tray): reopen with the new one
-            if self.video.choice != video.choice():
+            if self.video.choice != video.choice() or self.video.size != video.scale_setting():
                 self.video.close()
                 self.video, self._vprep = None, None
         try:
