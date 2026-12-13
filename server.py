@@ -1027,6 +1027,8 @@ class Session:
         return [(0, y, w, min(step, h - y)) for y in range(0, h, step)]
 
     def _pack(self, arr, cs, rects, quality, sub, key=False):
+        if self.video is not None and hasattr(self.video, "tiles_sent"):
+            self.video.tiles_sent()
         t0 = time.perf_counter()
         data = self._pack_inner(arr, cs, rects, quality, sub, key)
         self.stats["enc"] += time.perf_counter() - t0
@@ -1132,7 +1134,11 @@ class Session:
         if body is None:
             return None
         self.video_key = False
-        data = struct.pack("<BBH", 0x56, 1 if is_key else 0, 0) + body
+        pre = getattr(self.video, "pre", None)     # an older frame to decode but not show
+        if pre:
+            data = struct.pack("<BBHI", 0x56, (1 if is_key else 0) | 4, 0, len(pre)) + pre + body
+        else:
+            data = struct.pack("<BBH", 0x56, 1 if is_key else 0, 0) + body
         self.stats["frames"] += 1
         self.stats["bytes"] += len(data)
         self.stats["vid"] = self.stats.get("vid", 0) + 1
