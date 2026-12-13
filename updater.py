@@ -143,23 +143,63 @@ def install_now():
         return False
     _set(status="installing")
     print(f"[update] installing {os.path.basename(_ready_path)} and restarting.", flush=True)
-    # A small PowerShell waits for this process to end (so its files can be
-    # replaced), then runs the installer silently; the installer starts the
-    # app again when it's done.
-    args = "'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-'"
+    import sys
+    exe = os.path.abspath(sys.executable)
+    log = apppaths.data("update-install.log")
+    args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f'/LOG="{log}"']
     try:
         import desktop
         if not desktop.autostart_on():
-            args += ",'/MERGETASKS=!autostart'"        # keep "Start with Windows" off if you turned it off
+            args.append("/MERGETASKS=!autostart")      # keep "Start with Windows" off if you turned it off
     except Exception:
         pass
-    ps = (f"Wait-Process -Id {os.getpid()} -Timeout 60 -ErrorAction SilentlyContinue; "
-          f"Start-Process -FilePath '{_ready_path}' -ArgumentList {args}")
-    subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-                      "-Command", ps], creationflags=_NO_WINDOW | 0x00000008,   # DETACHED_PROCESS
+    # A small PowerShell script, run once this app has quit:
+    #  1. wait for this process to end, then for any other copy of the app
+    #     (an open self-test or GPU check window keeps the program's files in
+    #     use, and the installer can't replace files in use: it gave up
+    #     silently and nothing started again), closing those after 20 s;
+    #  2. run the installer and wait for it (its log goes to update-install.log);
+    #  3. if it failed, start the old app again instead of leaving nothing running.
+    # The installer itself starts the new app when it works.
+    def q(x):
+        return "'" + str(x).replace("'", "''") + "'"
+    ps = "\r\n".join([
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        f"Wait-Process -Id {os.getpid()} -Timeout 30",
+        f"$exe = {q(exe)}",
+        "$t = 0",
+        "while (($others = Get-Process IPadDisplay | Where-Object { $_.Path -eq $exe }) -and $t -lt 20) { Start-Sleep 1; $t++ }",
+        "$others | Stop-Process -Force",
+        "Start-Sleep 1",
+        f"$p = Start-Process -FilePath {q(_ready_path)} -ArgumentList {', '.join(q(a) for a in args)} -PassThru",
+        "$null = $p.Handle",           # (Windows PowerShell only fills ExitCode if the handle was taken)
+        "$p.WaitForExit()",
+        f"Add-Content -Path {q(log)} -Value (\"installer exit code: \" + $p.ExitCode)",
+        "if ($p.ExitCode -ne 0) { Start-Process -FilePath $exe -ArgumentList '--background' }",
+    ])
+    script = os.path.join(os.path.dirname(_ready_path), "install.ps1")
+    with open(script, "w", encoding="utf-8-sig") as f:
+        f.write(ps)
+    subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                      "-WindowStyle", "Hidden", "-File", script],
+                     creationflags=0x00000008 | 0x00000200,   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
                      close_fds=True, cwd=tempfile.gettempdir())
     _restart()
     return True
+
+
+def last_install_result():
+    """The end of the last update's installer log, if the update didn't go in."""
+    try:
+        with open(apppaths.data("update-install.log"), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    code = next((ln.split(":")[-1].strip() for ln in reversed(lines) if ln.startswith("installer exit code")), None)
+    if code in (None, "0"):
+        return None
+    errs = [ln for ln in lines if "error" in ln.lower() or "failed" in ln.lower() or "in use" in ln.lower()]
+    return f"exit code {code}" + (": " + " | ".join(errs[-3:]) if errs else "")
 
 
 def check_soon():
@@ -171,6 +211,11 @@ def start(busy, restart, auto_install=lambda: True):
     for the installer (keeping the iPad's screen as it is)."""
     global _busy, _restart
     _busy, _restart = busy, restart
+    if apppaths.FROZEN:
+        bad = last_install_result()
+        if bad:
+            print(f"[update] the last update didn't install ({bad}). Details: update-install.log "
+                  "in this folder. It will be tried again.", flush=True)
 
     def loop():
         _wake.wait(FIRST_CHECK)
