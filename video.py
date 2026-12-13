@@ -10,6 +10,8 @@ from fractions import Fraction
 import importlib.util
 import os
 
+import h264sps
+
 import numpy as np
 
 # PyAV (FFmpeg, ~100 MB of DLLs) is loaded the first time an encoder opens,
@@ -256,6 +258,7 @@ def _to_avc(enc, data):
     sps = next((n for n in nals if (n[0] & 0x1F) == 7), None)
     pps = next((n for n in nals if (n[0] & 0x1F) == 8), None)
     if sps and pps:
+        sps = h264sps.low_delay(sps)       # show each frame at once (see h264sps.py)
         avcc = (bytes([1, sps[1], sps[2], sps[3], 0xFF, 0xE1]) + len(sps).to_bytes(2, "big") + sps
                 + b"\x01" + len(pps).to_bytes(2, "big") + pps)
         enc.config = (f"avc1.{sps[1]:02x}{sps[2]:02x}{sps[3]:02x}", avcc)
@@ -317,6 +320,8 @@ class NativeEncoder:
         self._q = queue.Queue()
         self._err = []
         self._ahead = None                    # when the request still owed was sent
+        self._last_call, self._wait, self._gap, self._n_ahead, self._cpu = 0.0, None, None, 0, 0.0
+        self._tiles, self.pre = False, None
         self.pipeline = os.environ.get("IPD_PIPELINE", "1") != "0"
         args = [exe, "--left", str(mon["left"]), "--top", str(mon["top"]),
                 "--width", str(mon["width"]), "--height", str(mon["height"]),
@@ -380,30 +385,59 @@ class NativeEncoder:
         return item
 
     def encode(self, bgra, key=False):
-        """Asks for the newest frame and returns the oldest answer still owed.
-        While things keep moving, one request stays ahead in the helper, so it
-        converts and encodes the next frame while this one goes out (about one
-        frame of delay, nearly twice the frames). A key frame, or a request
+        """Asks for the newest frame and returns it. Only when getting a frame
+        back takes most of the time between frames does one request stay ahead
+        in the helper, so it encodes the next frame while this one goes out
+        (one frame of delay for up to twice the frames); that is re-checked
+        every 60 frames. A key frame, or a request
         left over from more than PIPELINE_STALE s ago, is answered directly."""
         import time
         now = time.perf_counter()
-        if self._ahead is not None and (key or now - self._ahead > PIPELINE_STALE):
-            self._get(2.0)                    # an old picture or not a key frame: drop it
-            self._ahead = None
+        self.pre = None
+        if self._ahead is not None and (key or self._tiles or now - self._ahead > PIPELINE_STALE
+                                        or self._n_ahead >= 60):
+            # The frame still owed is older than what the iPad should show now
+            # (picture tiles went out since, a pause, a key frame wanted), or
+            # it's time to check the head start is still needed. It can't be
+            # thrown away, since later frames build on it: it goes along to be
+            # decoded but not shown, and this call's frame is answered directly.
+            flags, data = self._get(2.0)
+            if data:
+                self.pre = _to_avc(self, data)[0]
+            self._ahead, self._n_ahead, self._wait = None, 0, None
+        self._tiles = False
         self.proc.stdin.write(b"K" if key else b"F")
         self.proc.stdin.flush()
         if self._ahead is None:
+            busy = time.thread_time() - self._cpu if self._cpu else 0.0   # the host's own work since last time
             flags, data = self._get(2.0)
-            if self.pipeline and not key:
+            took = time.perf_counter() - now
+            gap = min(now - self._last_call, 0.2) if self._last_call else 0.2
+            # Run ahead only when waiting for each frame leaves no slack: the
+            # wait plus the host's own work fill the time between frames, so
+            # frames would be missed. Otherwise the newest frame goes out at
+            # once, with no extra delay.
+            chain = took + busy
+            self._wait = chain if self._wait is None else self._wait * 0.7 + chain * 0.3
+            self._gap = gap if self._gap is None else self._gap * 0.7 + gap * 0.3
+            if self.pipeline and not key and self._wait > 0.85 * self._gap:
                 self.proc.stdin.write(b"F")   # start the next one now
                 self.proc.stdin.flush()
                 self._ahead = time.perf_counter()
         else:
             flags, data = self._get(2.0)      # the one asked for last time
             self._ahead = now                 # this call's request is now the one ahead
+            self._n_ahead += 1
+        self._last_call = now
+        self._cpu = time.thread_time()
         if not data:
-            return None, False
+            body, self.pre = self.pre, None
+            return body, False
         return _to_avc(self, data)
+
+    def tiles_sent(self):
+        """Picture tiles went to the iPad: a frame still owed is now older than them."""
+        self._tiles = True
 
     def close(self):
         if getattr(self, "_counted", False):

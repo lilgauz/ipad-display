@@ -1175,25 +1175,45 @@
   const WORKER_SRC = `
     let cv = null, ctx = null, chain = Promise.resolve();
     // H.264 for moving content. Each decoded frame is the whole screen.
-    let dec = null, pend = [], vts = 0;
+    let dec = null, waits = new Map(), vts = 0, vmark = 0;
+    const hidden = new Set();
+    // A frame is drawn only if no picture tiles were drawn after it went
+    // into the decoder (vmark): a late frame must never cover newer tiles.
+    // Hidden frames only keep the decoder's reference pictures complete.
     function vconfig(c) {
       if (!dec || dec.state === 'closed') {
         dec = new VideoDecoder({
-          output: f => { ctx.drawImage(f, 0, 0, cv.width, cv.height); f.close(); const r = pend.shift(); if (r) r(true); },
-          error: e => { dec = null; while (pend.length) pend.shift()(false); postMessage({ verr: String(e) }); }
+          output: f => {
+            const ts = f.timestamp;
+            if (!hidden.delete(ts) && ts >= vmark) ctx.drawImage(f, 0, 0, cv.width, cv.height);
+            f.close();
+            const r = waits.get(ts);
+            if (r) { waits.delete(ts); r(true); }
+          },
+          error: e => { dec = null; hidden.clear(); for (const r of waits.values()) r(false); waits.clear(); postMessage({ verr: String(e) }); }
         });
       }
       dec.configure({ codec: c.codec, description: c.desc, optimizeForLatency: true });
+    }
+    function vchunk(data, key, show) {
+      const ts = (vts++) * 16667;
+      if (!show) hidden.add(ts);
+      const done = show ? new Promise(res => { waits.set(ts, res); setTimeout(() => { waits.delete(ts); res(false); }, 300); }) : null;
+      dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data }));
+      return done;
     }
     async function drawVideo(buf, seq, t0) {
       let ok = false;
       try {
         if (dec && dec.state === 'configured') {
-          const key = new DataView(buf).getUint8(5) & 1;
-          const done = new Promise(res => { pend.push(res); setTimeout(() => res(false), 300); });
-          dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: (vts++) * 16667,
-                                             data: new Uint8Array(buf, 8) }));
-          ok = await done;
+          const dv = new DataView(buf), flags = dv.getUint8(5);
+          let off = 8;
+          if (flags & 4) {                  // an older frame first, decoded but not shown
+            const hlen = dv.getUint32(8, true);
+            vchunk(new Uint8Array(buf, 12, hlen), false, false);
+            off = 12 + hlen;
+          }
+          ok = await vchunk(new Uint8Array(buf, off), flags & 1, true);
           if (!ok) postMessage({ verr: 'no picture from the decoder' });
         } else {
           postMessage({ verr: 'decoder not ready' });
@@ -1219,6 +1239,7 @@
       try {
         const bmps = await Promise.all(rects.map(r => createImageBitmap(r.blob)));
         for (let i = 0; i < n; i++) { ctx.drawImage(bmps[i], rects[i].x, rects[i].y); bmps[i].close(); }
+        vmark = vts * 16667;              // video frames already in the decoder are older than these tiles
         ok = true;
       } finally {
         postMessage({ seq, ok, ms: performance.now() - t0, bytes: buf.byteLength });
