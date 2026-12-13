@@ -79,6 +79,23 @@ def choice():
         return "auto"
 
 
+def scale_setting():
+    """'half' (default): moving content is encoded at half width and height,
+    a quarter of the pixels, so capture-to-iPad keeps up at 60 fps; the iPad
+    stretches it to full size and the host re-sends the touched area sharp
+    once it stops moving. 'full': encode every pixel (sharper while moving,
+    ~4x the encoder work). Tray > More > Video while moving."""
+    import os
+    env = (os.environ.get("IPD_VIDEO_SIZE") or "").lower()
+    if env:
+        return env
+    try:
+        import hostsettings
+        return str(hostsettings.get("video_size") or "half").lower()
+    except Exception:
+        return "half"
+
+
 def order(prefer=None, pick=None):
     """The encoders to try, in order.
 
@@ -148,7 +165,13 @@ class Encoder:
     def __init__(self, width, height, fps=60, verbose=True, prefer=None, pick=None, only=False):
         if not AVAILABLE:
             raise RuntimeError("PyAV (the 'av' package) is not installed")
-        self.w, self.h = width, height
+        self.w, self.h = width, height                 # the captured screen
+        self.size = scale_setting()
+        if self.size == "half" and width >= 1600:
+            self.ow, self.oh = (width // 2) & ~1, (height // 2) & ~1
+        else:
+            self.ow, self.oh = width & ~1, height & ~1  # what goes into the encoder
+        self.scaled = (self.ow, self.oh) != (width, height)
         self.pts = 0
         self.config = None          # (codec string, avcC bytes) once known
         self.ctx = None
@@ -159,9 +182,11 @@ class Encoder:
         if only:                               # the self-test times one encoder at a time
             cands = [c for c in cands if c[0] == _FAMILY.get(self.choice)]
         for name, pix, opts in cands:
+            if self.scaled and pix in ("bgra", "bgr0"):
+                pix = "nv12"     # shrinking needs one CPU pass anyway: make it the NV12 conversion too
             try:
                 ctx = av.CodecContext.create(name, "w")
-                ctx.width, ctx.height = width, height
+                ctx.width, ctx.height = self.ow, self.oh
                 ctx.pix_fmt = pix
                 ctx.time_base = Fraction(1, fps)
                 ctx.framerate = Fraction(fps, 1)
@@ -185,7 +210,9 @@ class Encoder:
         if verbose:
             gpu = {"h264_nvenc": "NVIDIA GPU", "h264_amf": "AMD GPU",
                    "h264_qsv": "Intel GPU", "libx264": "CPU"}[self.name]
-            print(f"[video] H.264 encoding on the {gpu} ({self.name}) at {width}x{height}", flush=True)
+            print(f"[video] H.264 encoding on the {gpu} ({self.name}) at {self.ow}x{self.oh}"
+                  + (f" (moving content at half size of {width}x{height}; sharp again once it stops)"
+                     if self.scaled else ""), flush=True)
 
     def encode(self, bgra, key=False):
         """bgra: HxWx4 uint8 (rows may be padded, as GPU capture gives them).
@@ -197,7 +224,9 @@ class Encoder:
                 frame = av.VideoFrame.from_ndarray(bgra, format="bgr0")
             else:
                 frame = av.VideoFrame.from_ndarray(bgra, format="bgra")
-        if self.pix not in ("bgra", "bgr0"):
+        if self.scaled:
+            frame = _convert(frame, self.pix, self.ow, self.oh)
+        elif self.pix not in ("bgra", "bgr0"):
             frame = _convert(frame, self.pix)
         frame.pts = self.pts
         self.pts += 1
@@ -231,18 +260,22 @@ class Encoder:
 _THREADS = [None]
 
 
-def _convert(frame, pix):
-    """BGRA -> NV12 / YUV420 for Quick Sync and x264, split over a few CPU
-    threads (one thread takes ~5 ms at 2360x1640; four ~3 ms)."""
+def _convert(frame, pix, w=None, h=None):
+    """BGRA -> NV12 / YUV420 (and shrunk to w x h if given), split over a few
+    CPU threads. At 2360x1640: ~5 ms on one thread, ~3 ms on four; shrinking
+    to half size in the same pass: ~2 ms on four."""
     if _THREADS[0] is None:
         import os
         _THREADS[0] = max(1, min(8, (os.cpu_count() or 2) // 3))
+    kw = {"format": pix}
+    if w:
+        kw.update(width=w, height=h, interpolation="AREA")
     if _THREADS[0] > 1:
         try:
-            return frame.reformat(format=pix, threads=_THREADS[0])
+            return frame.reformat(threads=_THREADS[0], **kw)
         except TypeError:                 # PyAV older than 14: no threads argument
             _THREADS[0] = 1
-    return frame.reformat(format=pix)
+    return frame.reformat(**kw)
 
 
 def _wrap(bgra):
