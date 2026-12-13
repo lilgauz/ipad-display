@@ -139,7 +139,7 @@ class DirtyGrab:
 
     def _evidence(self, painted):
         self._sw_score = max(-6, min(6, self._sw_score + (1 if painted else -2)))
-        if self._sw_score >= 3:
+        if self._sw_score >= 4:
             self.cursor_in_frame = True
         elif self._sw_score <= -3:
             self.cursor_in_frame = False
@@ -187,7 +187,16 @@ class DirtyGrab:
             if not full and int(dup.accumulated_frames) == 0:
                 self.stats["pointer_only"] += 1    # only the pointer moved: the picture is the same
                 if moved:
-                    self._evidence(False)
+                    # The pointer moved and the picture didn't change: right now it's
+                    # definitely not painted in. Switch back at once (the iPad draws it
+                    # again) instead of a step at a time, so it's never missing for long.
+                    # Windows paints some pointers (the text I-beam) and not others,
+                    # which made the old step-by-step score flip back and forth.
+                    if self.cursor_in_frame:
+                        self._sw_score = -6
+                        self.cursor_in_frame = False
+                    else:
+                        self._evidence(False)
                 dup.release_frame()
                 return None
             rects = None if full else self.changed_rects()
