@@ -1,7 +1,9 @@
-"""Live numbers for the iPad's tiles: CPU and RAM use, the NVIDIA GPU's load,
-CPU and GPU temperature and game FPS from the RivaTuner / MSI Afterburner pair
-(the same numbers its in-game overlay shows; NVIDIA's driver and
-LibreHardwareMonitor fill in when Afterburner isn't running), and what's playing (title, artist, album art) from Windows' media controls.
+"""Live numbers for the iPad's tiles: CPU and RAM use (from Windows), the
+NVIDIA GPU's load, temperature, power and memory (from NVIDIA's driver, the
+same place the NVIDIA app's overlay gets them), game FPS and CPU temperature
+(from Intel PresentMon's service; LibreHardwareMonitor fills in the CPU
+temperature on PCs where PresentMon can't read it), and what's playing (title,
+artist, album art) from Windows' media controls.
 
 Everything is read only while an iPad is showing a tile (it asks every second
 or two); a minute after the last ask the readers go quiet again."""
@@ -27,8 +29,7 @@ IDLE_AFTER = 60.0
 _lock = threading.Lock()
 data = {"cpu": {"load": None, "temp": None}, "ram": {"used": None, "total": None},
         "gpu": None, "media": None, "fps": None}
-_rt = {"cpu": None, "gpu": None, "at": 0.0}     # temperatures from Afterburner (what RivaTuner shows)
-RT_FRESH = 6.0                                   # older than this: Afterburner stopped, use the fallback
+_asked = {"temp": 0.0, "fps": 0.0}               # when a tile last needed these
 history = {"cpu": deque(maxlen=60), "gpu": deque(maxlen=60), "fps": deque(maxlen=60)}
 _last_ask = 0.0
 _threads = {}
@@ -180,74 +181,115 @@ def _gpu_loop():
         time.sleep(2.0)
 
 
-# ---------------------------------------------------------------- temperatures (RivaTuner)
-MAHM_SIG = 0x4D41484D              # 'MAHM': MSI Afterburner's hardware monitoring shared memory
-_SRC_GPU_TEMP, _SRC_CPU_TEMP = 0x00, 0x80
+# ---------------------------------------------------------------- game FPS and CPU temperature (Intel PresentMon)
+# The NVIDIA app keeps its overlay numbers to itself (no API, log or shared
+# memory), so FPS and CPU temperature come from Intel PresentMon's service
+# instead: free and open source, and it measures frames the same way NVIDIA's
+# own FrameView does. Its API DLL is installed with the service; the path is
+# in the registry. Numbers below are from PresentMonAPI.h (API 3.x, v2.6.0).
+PM_REG_KEY, PM_REG_VALUE = r"SOFTWARE\INTEL\PresentMon\Service", "sharedMiddlewarePath"
+PM_METRIC_PRESENTED_FPS = 12
+PM_METRIC_CPU_TEMPERATURE = 59
+PM_STAT_AVG = 1
+PM_UNIVERSAL_DEVICE, PM_SYSTEM_DEVICE = 0, 65536
+PM_STATUS_ALREADY_TRACKING = 7
+PM_WINDOW_MS, PM_OFFSET_MS = 1000.0, 1000.0     # average the last second, a second back (ETW arrives late)
 
 
-def parse_mahm(buf):
-    """CPU and GPU temperature from MSI Afterburner's shared memory: the
-    numbers RivaTuner's overlay draws (Afterburner is what feeds RivaTuner
-    its sensors). Returns {"cpu": C or None, "gpu": C or None} or None."""
+class _PMQ(ctypes.Structure):          # PM_QUERY_ELEMENT
+    _fields_ = [("metric", ctypes.c_int), ("stat", ctypes.c_int), ("deviceId", ctypes.c_uint32),
+                ("arrayIndex", ctypes.c_uint32), ("dataOffset", ctypes.c_uint64), ("dataSize", ctypes.c_uint64)]
+
+
+class _PMVersion(ctypes.Structure):    # PM_VERSION
+    _fields_ = [("major", ctypes.c_uint16), ("minor", ctypes.c_uint16), ("patch", ctypes.c_uint16),
+                ("tag", ctypes.c_char * 22), ("hash", ctypes.c_char * 8), ("config", ctypes.c_char * 4)]
+
+
+def _pm_dll_path():
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PM_REG_KEY) as k:
+        return winreg.QueryValueEx(k, PM_REG_VALUE)[0]
+
+
+def blob_double(blob, q):
+    """The number a query element wrote into a poll blob, or None when there is none."""
+    import math
     import struct
-    if len(buf) < 32:
+    if q.dataSize < 8 or q.dataOffset + 8 > len(blob):
         return None
-    sig, ver, hsize, n, esize = struct.unpack_from("<5I", buf, 0)
-    if sig != MAHM_SIG or esize < 1324 or hsize < 20:
-        return None
-    gpu, cpu_pkg, cpu_cores = None, None, []
-    for i in range(min(n, 512)):
-        off = hsize + i * esize
-        if off + 1324 > len(buf):
-            break
-        val, = struct.unpack_from("<f", buf, off + 1300)
-        gpu_i, src = struct.unpack_from("<2I", buf, off + 1316)
-        if not (-50.0 < val < 200.0):          # FLT_MAX means "no reading"
-            continue
-        if src == _SRC_GPU_TEMP and gpu_i == 0 and gpu is None:
-            gpu = val
-        elif src == _SRC_CPU_TEMP:
-            name = buf[off: off + 260].split(b"\0", 1)[0].decode("latin-1").strip().lower()
-            if name == "cpu temperature":    # package / hottest, when Afterburner shows one
-                cpu_pkg = val
-            else:
-                cpu_cores.append(val)         # "CPU1 temperature", "CPU2 ..."
-    cpu = cpu_pkg if cpu_pkg is not None else (max(cpu_cores) if cpu_cores else None)
-    return {"cpu": None if cpu is None else round(cpu, 1), "gpu": None if gpu is None else round(gpu, 1)}
+    v, = struct.unpack_from("<d", blob, q.dataOffset)
+    return v if math.isfinite(v) else None
 
 
-def _read_shared(name, head_fmt_len, size_of):
-    """Read-only view of a named shared memory block, or None if nobody made it."""
-    k32 = ctypes.windll.kernel32
-    k32.OpenFileMappingW.restype = ctypes.c_void_p
-    k32.MapViewOfFile.restype = ctypes.c_void_p
-    k32.MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t]
-    k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
-    k32.CloseHandle.argtypes = [ctypes.c_void_p]
-    h = k32.OpenFileMappingW(0x0004, False, name)              # FILE_MAP_READ
-    if not h:
-        return None
-    try:
-        view = k32.MapViewOfFile(h, 0x0004, 0, 0, 0)
-        if not view:
+class PresentMon:
+    """A session with the PresentMon service. Raises if it isn't installed or running."""
+
+    def __init__(self, dll_path=None):
+        self.lib = lib = ctypes.CDLL(dll_path or _pm_dll_path())
+        v = _PMVersion()
+        if lib.pmGetApiVersion(ctypes.byref(v)) != 0 or v.major != 3:
+            raise RuntimeError(f"PresentMon API {v.major}.{v.minor} not supported (needs 3.x)")
+        self.version = f"{v.major}.{v.minor}.{v.patch}"
+        h = ctypes.c_void_p()
+        if lib.pmOpenSession(ctypes.byref(h)) != 0:
+            raise RuntimeError("PresentMon service isn't running")
+        self.h = h
+        lib.pmSetTelemetryPollingPeriod(h, 0, 1000)    # sensors once a second, not 60 times
+        self.tracked = 0
+        self.fps_q = self._query(PM_METRIC_PRESENTED_FPS, PM_UNIVERSAL_DEVICE)
+        self.temp_q = self._query(PM_METRIC_CPU_TEMPERATURE, PM_SYSTEM_DEVICE)   # None if this PC has none
+
+    def _query(self, metric, device):
+        el = (_PMQ * 1)(_PMQ(metric=metric, stat=PM_STAT_AVG, deviceId=device))
+        q = ctypes.c_void_p()
+        if self.lib.pmRegisterDynamicQuery(self.h, ctypes.byref(q), el, ctypes.c_uint64(1),
+                                           ctypes.c_double(PM_WINDOW_MS),
+                                           ctypes.c_double(PM_OFFSET_MS if device == PM_UNIVERSAL_DEVICE else 0.0)) != 0:
             return None
+        return q, el[0], ctypes.create_string_buffer(int(el[0].dataOffset + el[0].dataSize) or 8)
+
+    def _poll(self, query, pid):
+        q, el, blob = query
+        n = ctypes.c_uint32(1)
+        r = self.lib.pmPollDynamicQuery(q, ctypes.c_uint32(pid), blob, ctypes.byref(n))
+        if r != 0:
+            raise RuntimeError(f"PresentMon poll failed ({r})")
+        return blob_double(blob.raw, el) if n.value else None
+
+    def cpu_temp(self):
+        return None if self.temp_q is None else self._poll(self.temp_q, 0)
+
+    def track(self, pid):
+        """Watch only `pid`'s frames (0 = none), so the service traces nothing else."""
+        if pid == self.tracked:
+            return
+        if self.tracked:
+            self.lib.pmStopTrackingProcess(self.h, ctypes.c_uint32(self.tracked))
+        self.tracked = 0
+        if pid and self.lib.pmStartTrackingProcess(self.h, ctypes.c_uint32(pid)) in (0, PM_STATUS_ALREADY_TRACKING):
+            self.tracked = pid
+
+    def fps(self):
+        if not self.tracked or self.fps_q is None:
+            return None
+        v = self._poll(self.fps_q, self.tracked)
+        return v if v and v > 0 else None
+
+    def close(self):
         try:
-            head = ctypes.string_at(view, head_fmt_len)
-            return ctypes.string_at(view, min(size_of(head), 8 << 20))
-        finally:
-            k32.UnmapViewOfFile(view)
-    finally:
-        k32.CloseHandle(h)
-
-
-def _mahm_size(head):
-    import struct
-    _, _, hsize, n, esize, _, ng, gsize = struct.unpack("<8I", head)
-    return hsize + n * esize + ng * gsize
+            self.track(0)
+            for qq in (self.fps_q, self.temp_q):
+                if qq is not None:
+                    self.lib.pmFreeDynamicQuery(qq[0])
+            self.lib.pmCloseSession(self.h)
+        except Exception:
+            pass
 
 
 def _lhm_cpu_temp():
-    """LibreHardwareMonitor's web server (Options > Remote Web Server, port 8085)."""
+    """LibreHardwareMonitor's web server (Options > Remote Web Server, port 8085),
+    for PCs where PresentMon can't read the CPU's temperature."""
     def walk(node, out):
         if node.get("Type") == "Temperature" or "°C" in str(node.get("Value", "")):
             out.append((node.get("Text", ""), node.get("Value", "")))
@@ -261,32 +303,85 @@ def _lhm_cpu_temp():
     return float(str(pick).replace("°C", "").replace(",", ".").strip()) if pick else None
 
 
-def _cpu_temp_loop():
-    """Temperatures from Afterburner/RivaTuner every 2 s. Only when that has no
-    CPU temperature is LibreHardwareMonitor asked instead."""
-    lhm_next = 0.0
-    while time.time() - _last_ask < IDLE_AFTER:
-        t = None
-        if IS_WINDOWS:
+def _front_pid():
+    user32 = ctypes.windll.user32
+    pid = ctypes.c_uint32()
+    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+    return pid.value
+
+
+def _exe_name(pid):
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k32.OpenProcess(0x1000, False, pid)             # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf, n = ctypes.create_unicode_buffer(520), ctypes.c_uint32(520)
+        ok = k32.QueryFullProcessImageNameW(ctypes.c_void_p(h), 0, buf, ctypes.byref(n))
+        return ntpath.basename(buf.value) if ok else ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def _pm_loop():
+    """FPS of the app in front and the CPU's temperature, once a second, only
+    for the tiles being shown. Frames are traced only while the FPS tile is up."""
+    if not IS_WINDOWS:
+        return
+    pm, pm_next, lhm_next, names = None, 0.0, 0.0, {}
+    me = os.getpid()
+    try:
+        while time.time() - _last_ask < IDLE_AFTER:
+            now = time.time()
+            if pm is None and now >= pm_next:
+                try:
+                    pm = PresentMon()
+                except Exception:
+                    pm, pm_next = None, now + 10.0       # not installed or stopped: look again now and then
+            want_temp = now - _asked["temp"] < IDLE_AFTER
+            want_fps = now - _asked["fps"] < IDLE_AFTER
             try:
-                buf = _read_shared("MAHMSharedMemory", 32, _mahm_size)
-                t = parse_mahm(buf) if buf else None
+                if want_temp:
+                    t = pm.cpu_temp() if pm else None
+                    if t is not None:
+                        with _lock:
+                            data["cpu"]["temp"], data["cpu"]["temp_src"] = round(t, 1), "presentmon"
+                    elif now >= lhm_next:
+                        try:
+                            v = _lhm_cpu_temp()
+                        except Exception:
+                            v, lhm_next = None, now + 10.0
+                        with _lock:
+                            data["cpu"]["temp"], data["cpu"]["temp_src"] = v, ("lhm" if v is not None else None)
+                if pm is None:
+                    if want_fps:
+                        with _lock:
+                            data["fps"] = {"missing": True}
+                elif want_fps:
+                    pid = _front_pid()
+                    pm.track(0 if pid == me else pid)
+                    f = pm.fps()
+                    e = None
+                    if f:
+                        if pid not in names:
+                            names[pid] = _exe_name(pid)
+                        e = {"fps": round(f, 1), "frametime_ms": round(1000.0 / f, 2), "app": names[pid], "pid": pid}
+                    with _lock:
+                        data["fps"] = e
+                        if e:
+                            history["fps"].append(e["fps"])
+                else:
+                    pm.track(0)
             except Exception:
-                t = None
-        now = time.time()
-        with _lock:
-            if t:
-                _rt.update(cpu=t["cpu"], gpu=t["gpu"], at=now)
-            if t and t["cpu"] is not None:
-                data["cpu"]["temp"], data["cpu"]["temp_src"] = t["cpu"], "rtss"
-        if (not t or t["cpu"] is None) and now >= lhm_next:
-            try:
-                v = _lhm_cpu_temp()
-                with _lock:
-                    data["cpu"]["temp"], data["cpu"]["temp_src"] = v, "lhm"
-            except Exception:
-                lhm_next = now + 10.0          # not running: look again now and then
-        time.sleep(2.0)
+                if pm is not None:                       # the service went away: start over
+                    pm.close()
+                pm, pm_next = None, now + 10.0
+            time.sleep(1.0)
+    finally:
+        if pm is not None:
+            pm.close()
 
 
 # ---------------------------------------------------------------- now playing
@@ -315,79 +410,6 @@ def _media_loop():
         proc.kill()
 
 
-# ---------------------------------------------------------------- game FPS (RivaTuner)
-RTSS_SIG = 0x52545353              # 'RTSS'
-
-
-def parse_rtss(buf, pid=None):
-    """FPS of the game from RivaTuner Statistics Server's shared memory
-    (installed with MSI Afterburner; no admin rights needed). Picks the
-    entry for `pid` (the app in front) or the busiest one.
-    Returns {fps, frametime_ms, app} or None."""
-    import struct
-    if len(buf) < 32:
-        return None
-    sig, ver, esize, aoff, acount = struct.unpack_from("<5I", buf, 0)
-    if sig != RTSS_SIG or esize < 284 or ver < 0x00020000:
-        return None
-    best = None
-    for i in range(min(acount, 256)):
-        off = aoff + i * esize
-        if off + 284 > len(buf):
-            break
-        epid = struct.unpack_from("<I", buf, off)[0]
-        if not epid:
-            continue
-        name = buf[off + 4: off + 264].split(b"\0", 1)[0].decode("mbcs" if IS_WINDOWS else "latin-1", "replace")
-        flags, t0, t1, frames, ftime = struct.unpack_from("<5I", buf, off + 264)
-        if t1 <= t0 or not frames:
-            continue
-        e = {"fps": round(1000.0 * frames / (t1 - t0), 1), "frametime_ms": round(ftime / 1000.0, 2),
-             "app": ntpath.basename(name), "pid": epid}
-        if pid is not None and epid == pid:
-            return e
-        if best is None or e["fps"] > best["fps"]:
-            best = e
-    return best
-
-
-def _front_pid():
-    user32 = ctypes.windll.user32
-    pid = ctypes.c_uint32()
-    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
-    return pid.value
-
-
-def _rtss_size(head):
-    import struct
-    _, _, esize, aoff, acount = struct.unpack("<5I", head)
-    return aoff + esize * min(acount, 256)
-
-
-def _fps_loop():
-    if not IS_WINDOWS:
-        return
-    while time.time() - _last_ask < IDLE_AFTER:
-        try:
-            buf = _read_shared("RTSSSharedMemoryV2", 20, _rtss_size)
-        except Exception:
-            buf = None
-        if buf is None:
-            with _lock:
-                data["fps"] = {"missing": True}
-            time.sleep(5.0)                    # RivaTuner isn't running: look again now and then
-            continue
-        try:
-            e = parse_rtss(buf, _front_pid())
-        except Exception:
-            e = None
-        with _lock:
-            data["fps"] = e
-            if e:
-                history["fps"].append(e["fps"])
-        time.sleep(1.0)
-
-
 # ---------------------------------------------------------------- public
 def _ensure(name, fn):
     t = _threads.get(name)
@@ -401,30 +423,26 @@ def _ensure(name, fn):
     t.start()
 
 
-READERS = {"cpu": (("cpu", _cpu_loop), ("temp", _cpu_temp_loop)), "ram": (("cpu", _cpu_loop),),
-           "gpu": (("gpu", _gpu_loop), ("temp", _cpu_temp_loop)), "media": (("media", _media_loop),), "fps": (("fps", _fps_loop),)}
+READERS = {"cpu": (("cpu", _cpu_loop), ("pm", _pm_loop)), "ram": (("cpu", _cpu_loop),),
+           "gpu": (("gpu", _gpu_loop),), "media": (("media", _media_loop),), "fps": (("pm", _pm_loop),)}
 
 
 def snapshot(want=("cpu", "ram", "gpu", "media")):
     """Called on every ask from the iPad: start the readers the shown tiles
     need and return the numbers."""
     global _last_ask
-    _last_ask = time.time()
+    _last_ask = now = time.time()
+    if "cpu" in want:
+        _asked["temp"] = now
+    if "fps" in want:
+        _asked["fps"] = now
     for w in want:
         for name, fn in READERS.get(w, ()):
             _ensure(name, fn)
     with _lock:
         out = json.loads(json.dumps(data))
-        fresh = time.time() - _rt["at"] < RT_FRESH
-        if out["gpu"] is not None:             # RivaTuner's GPU temperature wins over the driver's
-            if fresh and _rt["gpu"] is not None:
-                out["gpu"]["temp"], out["gpu"]["temp_src"] = _rt["gpu"], "rtss"
-            elif out["gpu"].get("temp") is not None:
-                out["gpu"]["temp_src"] = "nvidia"
-        elif fresh and _rt["gpu"] is not None:
-            out["gpu"] = {"name": "GPU", "load": None, "temp": _rt["gpu"], "temp_src": "rtss"}
-        if out["cpu"].get("temp_src") == "rtss" and not fresh:
-            out["cpu"]["temp"] = None          # Afterburner closed: don't show a stale number
+        if out["gpu"] is not None and out["gpu"].get("temp") is not None:
+            out["gpu"]["temp_src"] = "nvidia"
         out["history"] = {k: list(v) for k, v in history.items()}
     return out
 

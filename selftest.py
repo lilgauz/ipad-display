@@ -823,7 +823,7 @@ def section_tiles(base):
     result("CPU load", d.get("cpu", {}).get("load") is not None, f"{d.get('cpu', {}).get('load')}%")
     result("CPU temperature", True if d.get("cpu", {}).get("temp") else None,
            f"{d['cpu']['temp']} C from {d['cpu'].get('temp_src')}" if d.get("cpu", {}).get("temp") else
-           "needs MSI Afterburner (RivaTuner's sensors) or LibreHardwareMonitor's web server")
+           "needs Intel PresentMon (or LibreHardwareMonitor's web server)")
     g = d.get("gpu")
     result("GPU numbers", bool(g), f"{g['name']}: {g['load']}%, {g['temp']} C from {g.get('temp_src')}" if g else "nvidia-smi gave nothing")
     m = d.get("media")

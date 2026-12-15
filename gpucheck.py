@@ -37,6 +37,7 @@ KNOWN = {
     "comet": "Comet browser", "spotify": "Spotify", "steam": "Steam", "steamwebhelper": "Steam",
     "awcc": "Alienware Command Center", "rainbowsix": "Rainbow Six Siege",
     "rtss": "RivaTuner", "msiafterburner": "MSI Afterburner",
+    "presentmonservice": "Intel PresentMon (FPS and CPU temperature tiles)",
 }
 
 ENGINE_NAMES = {"3d": "3D", "videoencode": "video encode", "videodecode": "video decode",

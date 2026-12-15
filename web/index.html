@@ -2977,7 +2977,7 @@
     if (b.tile === 'cpu') {
       const c = d.cpu || {};
       val(t, c.load == null ? '–' : Math.round(c.load), c.load == null ? '' : '%');
-      t.ts.textContent = c.temp != null ? `${Math.round(c.temp)}°C` : 'Temperature: needs MSI Afterburner (feeds RivaTuner)';
+      t.ts.textContent = c.temp != null ? `${Math.round(c.temp)}°C` : 'Temperature: needs Intel PresentMon';
       t.k.classList.toggle('hot', c.temp != null && c.temp >= 90);
     } else if (b.tile === 'gpu') {
       const g = d.gpu;
@@ -2990,7 +2990,7 @@
       }
     } else if (b.tile === 'fps') {
       const f = d.fps;
-      if (!f || f.missing) { val(t, '–'); t.ts.textContent = f ? 'Needs RivaTuner (comes with MSI Afterburner)' : 'No game running'; }
+      if (!f || f.missing) { val(t, '–'); t.ts.textContent = f ? 'Needs Intel PresentMon (free, from Intel)' : 'No game running'; }
       else {
         val(t, Math.round(f.fps), 'fps');
         t.ts.textContent = `${f.frametime_ms.toFixed(1)} ms · ${f.app.replace(/\.exe$/i, '')}`;
@@ -3436,9 +3436,9 @@
   HINTS.mc = 'A Minecraft server console command, like say, whitelist add or save-all. Set the server up in Dev > Server.';
   HINTS.obs = 'Set up OBS in Settings > Buttons first. The button lights up while OBS is live or recording, on that scene, or while that source is muted.';
   const TILE_HINTS = {
-    cpu: 'CPU use with a graph of the last minute. The temperature is the one RivaTuner\'s overlay shows, read from MSI Afterburner (turn on CPU temperature in Afterburner > Settings > Monitoring). Without Afterburner, LibreHardwareMonitor with Options > Remote Web Server on is used.',
-    gpu: 'NVIDIA GPU use, temperature, power and memory, with a graph of the last minute. The temperature comes from RivaTuner (via MSI Afterburner) when it runs, otherwise from the NVIDIA driver.',
-    fps: 'The game\'s frame rate and frame time, with a graph of the last minute. Needs RivaTuner Statistics Server running (it comes with MSI Afterburner); no admin rights needed.',
+    cpu: 'CPU use with a graph of the last minute, from Windows. The temperature comes from Intel PresentMon (install it once; it runs as a service). If PresentMon can\'t read it, LibreHardwareMonitor with Options > Remote Web Server on is used.',
+    gpu: 'NVIDIA GPU use, temperature, power and memory, with a graph of the last minute, straight from the NVIDIA driver (the same numbers the NVIDIA app shows).',
+    fps: 'The frame rate and frame time of the app in front, with a graph of the last minute. Needs Intel PresentMon installed once (free, from Intel); it measures frames like NVIDIA FrameView does. Frames are only traced while this tile is on screen.',
     ram: 'How much of the PC\'s memory is in use.',
     media: 'What\'s playing on the PC (Spotify, YouTube, any player), with the album art. Tap it to play or pause. It takes two spaces.',
     clock: 'The time and date.',

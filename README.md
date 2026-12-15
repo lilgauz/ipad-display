@@ -187,6 +187,14 @@ Tap **Capture** on the deck (or **☰ > Quick capture**) to save something witho
 
 Every button and live tile has a **Size** in its editor: Small, Wide, Tall, Big (2 by 2) or Huge (3 by 2). Big tiles show their numbers bigger. In **Edit**, drag a button or tile onto another to move it there. Gaps are filled automatically, so a profile can be a dashboard: a big FPS tile, CPU and GPU next to it, Now playing across the bottom.
 
+### Where the CPU, GPU and FPS tiles get their numbers
+
+- **CPU use** and **RAM**: from Windows itself.
+- **GPU use, temperature, power, memory**: from the NVIDIA driver, the same place the NVIDIA app's overlay reads them.
+- **FPS** and **CPU temperature**: from **Intel PresentMon** (free and open source, [download](https://github.com/GameTechDev/PresentMon/releases), version 2.6 or newer). Install the full **PresentMon** package once; it adds a Windows service that this app talks to, so nothing has to be left open. It measures frames the same way NVIDIA FrameView does. Frames are traced only for the app in front and only while an FPS tile is on screen.
+- The NVIDIA app itself can't be used as the source: it doesn't let other programs read its overlay numbers. RivaTuner and MSI Afterburner are no longer needed.
+- If PresentMon can't read your CPU's temperature, LibreHardwareMonitor with **Options > Remote Web Server** turned on is used instead.
+
 ## Video mode (smoother scrolling and dragging)
 
 While things move, the picture is sent as **H.264 video**, encoded by the laptop's graphics card (NVIDIA, AMD or Intel) and decoded by the iPad's video chip. That needs far less data than pictures, so scrolling, dragging windows and videos stay smooth. Typing and small changes are still sent as sharp pictures straight away, and once things stop moving, the moved areas are re-sent at full sharpness, exactly as before.
