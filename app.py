@@ -57,6 +57,10 @@ def _import_check():
 def main():
     if "--import-check" in sys.argv:
         _import_check()
+    if "--mem-profile" in sys.argv:
+        import memprofile
+        memprofile.main()
+        sys.exit(0)
     if "--selftest" in sys.argv:
         _tool("selftest")
     if "--gpu-check" in sys.argv:

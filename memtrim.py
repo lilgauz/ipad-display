@@ -61,9 +61,16 @@ def start(busy):
 
     def watch():
         quiet_since, trimmed = time.monotonic(), False
+        started, next_log = time.monotonic(), time.monotonic() + 30
         while True:
             time.sleep(CHECK_SECS)
             try:
+                if time.monotonic() >= next_log:          # a line now and then, so host.log shows the footprint
+                    ws, pv = usage()
+                    what = "streaming" if busy() else "waiting"
+                    print(f"[memory] {ws:.0f} MB in use, {pv:.0f} MB reserved ({what}, "
+                          f"{(time.monotonic() - started) / 60:.0f} min after start)", flush=True)
+                    next_log = time.monotonic() + 600
                 if busy():
                     quiet_since, trimmed = time.monotonic(), False
                     continue

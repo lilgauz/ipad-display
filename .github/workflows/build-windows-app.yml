@@ -85,6 +85,13 @@ jobs:
           Get-Content "$env:LOCALAPPDATA\iPad Display\import-check.txt"
           if (-not (Select-String -Path "$env:LOCALAPPDATA\iPad Display\import-check.txt" -Pattern '^ok' -Quiet)) { throw "a module is missing from the build" }
 
+      - name: Memory by part (what each piece of the host costs)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          Start-Process dist\IPadDisplay\IPadDisplay.exe -ArgumentList '--mem-profile' -Wait
+          Get-Content "$env:LOCALAPPDATA\iPad Display\mem-profile.txt" | Tee-Object -FilePath dist\mem-profile.txt
+
       - name: Build the installer
         shell: pwsh
         run: |
@@ -120,6 +127,7 @@ jobs:
             dist/IPadDisplaySetup.exe
             dist/latest.json
             dist/memory.txt
+            dist/mem-profile.txt
 
       - name: Move the host-latest tag to this commit
         if: github.ref == 'refs/heads/main'

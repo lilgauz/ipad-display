@@ -148,7 +148,9 @@ def warm_for_ipad():
         _load_dxcam()
         # Loading NVIDIA's encoder driver wakes the NVIDIA card: not when the
         # encoder is set to Intel Quick Sync only.
-        if video.AVAILABLE and video.choice() != "qsv":
+        # With ipdenc.exe doing the video in its own process, CUDA in this one
+        # would only cost memory (a few hundred MB) and wake the card for nothing.
+        if video.AVAILABLE and video.choice() != "qsv" and not video.native_first():
             video.warm()
     threading.Thread(target=work, daemon=True, name="warm").start()
 
