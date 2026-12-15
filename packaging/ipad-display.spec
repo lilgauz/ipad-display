@@ -26,7 +26,7 @@ for pkg in ("aiohttp", "mss", "numpy", "pillow", "simplejpeg", "dxcam", "av", "s
     except Exception:
         pass
 
-hidden = ["server", "selftest", "gpucheck", "tray", "vdd", "usb_bridge", "updater", "memtrim",
+hidden = ["memprofile", "server", "selftest", "gpucheck", "tray", "vdd", "usb_bridge", "updater", "memtrim",
           "desktop", "pystray._win32", "dxcam", "av", "soundcard", "cryptography", "sympy", "tzdata"]
 
 a = Analysis(  # noqa: F821

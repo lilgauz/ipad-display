@@ -469,12 +469,18 @@ class NativeEncoder:
                 pass
 
 
+def native_first():
+    """True when moving content goes to ipdenc.exe (its own process), so this
+    one never opens FFmpeg's encoder or NVIDIA's CUDA unless ipdenc fails."""
+    pick = choice()
+    own = {"intel": "qsv", "nvidia": "nvenc", "amd": "amf"}.get(PREFER or "")
+    return bool(native_exe()) and (pick == "auto" or pick == own)
+
+
 def open_encoder(width, height, mon=None, verbose=True):
     """The fastest encoder that works: the native GPU one when the setting
     allows it (auto, or the screen card's own family), else Encoder."""
-    pick = choice()
-    own = {"intel": "qsv", "nvidia": "nvenc", "amd": "amf"}.get(PREFER or "")
-    if mon is not None and native_exe() and (pick == "auto" or pick == own):
+    if mon is not None and native_first():
         try:
             return NativeEncoder(width, height, mon, verbose=verbose)
         except Exception as e:
