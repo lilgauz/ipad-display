@@ -27,15 +27,37 @@ class _PMC(ctypes.Structure):
                 ("PrivateUsage", ctypes.c_size_t)]
 
 
+_K32 = _PSAPI = None
+
+
+def _api():
+    """kernel32/psapi with real 64-bit handle types. (Without these, ctypes
+    passes GetCurrentProcess()'s -1 as a 32-bit int, Windows sees a bad
+    handle, and both reading and trimming silently did nothing.)"""
+    global _K32, _PSAPI
+    if _K32 is None:
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetCurrentProcess.argtypes = []
+        ps = ctypes.WinDLL("psapi")
+        ps.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
+        ps.GetProcessMemoryInfo.restype = wintypes.BOOL
+        ps.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+        ps.EmptyWorkingSet.restype = wintypes.BOOL
+        _K32, _PSAPI = k32, ps
+    return _K32, _PSAPI
+
+
 def usage():
     """(working set MB, private/commit MB), or (0, 0) off Windows."""
     if not IS_WINDOWS:
         return 0.0, 0.0
     try:
+        k32, ps = _api()
         pmc = _PMC()
         pmc.cb = ctypes.sizeof(pmc)
-        h = ctypes.windll.kernel32.GetCurrentProcess()
-        if ctypes.windll.psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+        if ps.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
             return pmc.WorkingSetSize / 2**20, pmc.PrivateUsage / 2**20
     except Exception:
         pass
@@ -48,7 +70,8 @@ def trim():
     gc.collect()
     if IS_WINDOWS:
         try:
-            ctypes.windll.psapi.EmptyWorkingSet(ctypes.windll.kernel32.GetCurrentProcess())
+            k32, ps = _api()
+            ps.EmptyWorkingSet(k32.GetCurrentProcess())
         except Exception:
             pass
     return before, usage()[0]
