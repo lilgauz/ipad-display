@@ -1,7 +1,10 @@
 """Live numbers for the iPad's tiles: CPU and RAM use, the NVIDIA GPU's load,
 CPU and GPU temperature and game FPS from the RivaTuner / MSI Afterburner pair
-(the same numbers its in-game overlay shows; NVIDIA's driver and
-LibreHardwareMonitor fill in when Afterburner isn't running), and what's playing (title, artist, album art) from Windows' media controls.
+(the same numbers its in-game overlay shows; LibreHardwareMonitor fills in
+the CPU temperature when Afterburner isn't running). The GPU temperature comes
+from NVIDIA's driver, like the NVIDIA app's overlay, and Afterburner's only
+when the driver has none. What's playing (title, artist, album art) comes from
+Windows' media controls.
 
 Everything is read only while an iPad is showing a tile (it asks every second
 or two); a minute after the last ask the readers go quiet again."""
@@ -416,11 +419,11 @@ def snapshot(want=("cpu", "ram", "gpu", "media")):
     with _lock:
         out = json.loads(json.dumps(data))
         fresh = time.time() - _rt["at"] < RT_FRESH
-        if out["gpu"] is not None:             # RivaTuner's GPU temperature wins over the driver's
-            if fresh and _rt["gpu"] is not None:
-                out["gpu"]["temp"], out["gpu"]["temp_src"] = _rt["gpu"], "rtss"
-            elif out["gpu"].get("temp") is not None:
+        if out["gpu"] is not None:             # the NVIDIA driver's GPU temperature (what the NVIDIA app shows) wins
+            if out["gpu"].get("temp") is not None:
                 out["gpu"]["temp_src"] = "nvidia"
+            elif fresh and _rt["gpu"] is not None:
+                out["gpu"]["temp"], out["gpu"]["temp_src"] = _rt["gpu"], "rtss"
         elif fresh and _rt["gpu"] is not None:
             out["gpu"] = {"name": "GPU", "load": None, "temp": _rt["gpu"], "temp_src": "rtss"}
         if out["cpu"].get("temp_src") == "rtss" and not fresh:
