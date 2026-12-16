@@ -152,6 +152,7 @@ jobs:
             }
           }
           Write-Host "--- update-steps.log"; Get-Content "$d\update-steps.log" -ErrorAction SilentlyContinue
+          Write-Host "--- update-ps.log"; Get-Content "$d\update-ps.log" -ErrorAction SilentlyContinue
           Write-Host "--- update-install.log (end)"; Get-Content "$d\update-install.log" -Tail 15 -ErrorAction SilentlyContinue
           Write-Host "--- host.log (end)"; Get-Content "$d\host.log" -Tail 25 -ErrorAction SilentlyContinue
           Get-Process IPadDisplay -ErrorAction SilentlyContinue | Stop-Process -Force

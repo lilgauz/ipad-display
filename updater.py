@@ -191,10 +191,24 @@ def install_now():
     script = os.path.join(os.path.dirname(_ready_path), "install.ps1")
     with open(script, "w", encoding="utf-8-sig") as f:
         f.write(ps)
-    subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                      "-WindowStyle", "Hidden", "-File", script],
-                     creationflags=0x00000008 | 0x00000200,   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-                     close_fds=True, cwd=tempfile.gettempdir())
+    # The script must outlive this app. It used to be started DETACHED_PROCESS,
+    # where PowerShell has no console at all and quit before its first line,
+    # so the app closed and nothing ever ran (the "update and restart does
+    # nothing" bug). Now: a hidden console of its own, its own process group,
+    # and out of this app's job if it's in one (a job can end its processes
+    # together), with PowerShell's own output kept in update-ps.log.
+    cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script]
+    out = open(apppaths.data("update-ps.log"), "w", encoding="utf-8")
+    base = 0x08000000 | 0x00000200          # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    with open(steps, "a", encoding="utf-8") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S") + f"  starting the update script ({script})\n")
+    try:
+        subprocess.Popen(cmd, creationflags=base | 0x01000000,   # CREATE_BREAKAWAY_FROM_JOB
+                         stdin=subprocess.DEVNULL, stdout=out, stderr=out, cwd=tempfile.gettempdir())
+    except OSError:                          # the job doesn't allow leaving it
+        subprocess.Popen(cmd, creationflags=base,
+                         stdin=subprocess.DEVNULL, stdout=out, stderr=out, cwd=tempfile.gettempdir())
+    out.close()
     _restart()
     return True
 
