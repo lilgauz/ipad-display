@@ -156,7 +156,7 @@ class Tray:
         )
         return pystray.Menu(
             pystray.MenuItem(lambda item: self.status()[1], None, enabled=False),
-            pystray.MenuItem(update_label, lambda icon, item: updater.install_now(),
+            pystray.MenuItem(update_label, lambda icon, item: self._install_update(),
                              visible=lambda item: updater.snapshot()["status"] == "ready"),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Profile", pystray.Menu(lambda: self._profile_items())),
@@ -167,6 +167,23 @@ class Tray:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit iPad Display", self._quit),
         )
+
+    def _install_update(self):
+        import updater
+        try:
+            if not updater.install_now():
+                s = updater.snapshot()
+                print(f"[update] Install update: nothing to install (status {s['status']}, "
+                      f"downloaded file: {updater._ready_path})", flush=True)
+                import desktop
+                desktop.message("The update isn't downloaded yet (or the download went missing). "
+                                "Try tray > More > Check for updates now, then again in a minute.")
+        except Exception as e:
+            import traceback
+            print("[update] Install update failed:", e, flush=True)
+            traceback.print_exc()
+            import desktop
+            desktop.message(f"Couldn't start the update: {e}", error=True)
 
     def restart(self):
         """Start a fresh copy of the app once this one has quit (after setup)."""
