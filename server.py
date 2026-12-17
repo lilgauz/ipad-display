@@ -162,6 +162,7 @@ CONFIG_PATH = os.path.join(HERE, "config.json")
 TILE = 64                     # change-detection grid, multiple of 16 for clean JPEG blocks
 SMALL_CHANGE = 0.08           # < 8% of the screen changed: send straight at high quality
 FULL_FRAME = 0.45             # > 45% changed: send the whole screen as stripes
+VIDEO_SLOW_MS = 10.0          # a video encoder slower than this a frame is kept for changes over FULL_FRAME
 REPORT_SECS = 2          # how often the [speed] line is printed and sent to the iPad
 SETTLE_SECONDS = 0.12         # screen still for this long: sharpen blurry tiles
 MAX_IN_FLIGHT = 2             # frames sent but not yet shown on the iPad
@@ -970,7 +971,12 @@ class Session:
         # Bigger changes (scrolling, dragging, video): H.264 when the iPad can
         # decode it. It is far smaller than JPEG for motion, and the areas it
         # touched are re-sent as sharp JPEG once things settle, as before.
-        packet = self._video(arr, cs)
+        # A slow video encoder (Quick Sync on a busy integrated GPU takes ~20 ms
+        # a frame, against ~3 for NVENC) holds the whole loop up, so the screen
+        # only reaches 60 updates/s once the moving part grows past what tiles
+        # handle well. With such an encoder, video is kept for big changes.
+        slow = getattr(self, "_venc_ms", 0.0) > VIDEO_SLOW_MS
+        packet = None if slow and frac <= FULL_FRAME else self._video(arr, cs)
         if packet is not None:
             if frac > FULL_FRAME:
                 self.blurry[:] = True
@@ -1124,11 +1130,15 @@ class Session:
                     self.video.close()
                 self.video = ready
                 self.video_key = True
+                self._venc_ms = 0.0           # measure the new encoder afresh
                 self._vlast = time.perf_counter()
             t0 = time.perf_counter()
             body, is_key = self.video.encode(arr, key=self.video_key)
             self._vlast = time.perf_counter()
             self.stats["enc"] += self._vlast - t0
+            if not is_key:                    # key frames are slower on every encoder
+                ms = getattr(self.video, "sync_ms", None) or (self._vlast - t0) * 1000   # not a call that ran ahead
+                self._venc_ms = ms if not getattr(self, "_venc_ms", 0.0) else self._venc_ms * 0.9 + ms * 0.1
         except Exception as e:
             print("[video] turned off, using pictures instead:", e)
             self.video_failed = True

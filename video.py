@@ -322,6 +322,7 @@ class NativeEncoder:
         self._ahead = None                    # when the request still owed was sent
         self._last_call, self._wait, self._gap, self._n_ahead, self._cpu = 0.0, None, None, 0, 0.0
         self._tiles, self.pre = False, None
+        self.sync_ms = None
         self.pipeline = os.environ.get("IPD_PIPELINE", "1") != "0"
         args = [exe, "--left", str(mon["left"]), "--top", str(mon["top"]),
                 "--width", str(mon["width"]), "--height", str(mon["height"]),
@@ -412,6 +413,7 @@ class NativeEncoder:
             busy = time.thread_time() - self._cpu if self._cpu else 0.0   # the host's own work since last time
             flags, data = self._get(2.0)
             took = time.perf_counter() - now
+            self.sync_ms = took * 1000        # how long a frame takes, asked and answered
             gap = min(now - self._last_call, 0.2) if self._last_call else 0.2
             # Run ahead only when waiting for each frame leaves no slack: the
             # wait plus the host's own work fill the time between frames, so
