@@ -29,10 +29,11 @@ import urllib.request
 import apppaths
 
 REPO = "lilgauz/ipad-display"
-HOST_MANIFEST = f"https://github.com/{REPO}/releases/download/host-latest/latest.json"
+HOST_MANIFEST = os.environ.get("IPD_UPDATE_MANIFEST") or \
+    f"https://github.com/{REPO}/releases/download/host-latest/latest.json"   # (the env var is for the build's update test)
 IPA_SOURCE = f"https://github.com/{REPO}/releases/download/latest/sidestore-source.json"
 IPA_URL = f"https://github.com/{REPO}/releases/download/latest/IPadDisplay.ipa"
-FIRST_CHECK = 90.0            # seconds after start (out of the way of start-up)
+FIRST_CHECK = float(os.environ.get("IPD_UPDATE_FIRST_CHECK") or 90.0)   # seconds after start
 EVERY = 6 * 3600.0
 IDLE_BEFORE_INSTALL = 120.0
 _NO_WINDOW = 0x08000000
@@ -163,27 +164,51 @@ def install_now():
     # The installer itself starts the new app when it works.
     def q(x):
         return "'" + str(x).replace("'", "''") + "'"
+    steps = apppaths.data("update-steps.log")
     ps = "\r\n".join([
         "$ErrorActionPreference = 'SilentlyContinue'",
+        f"$steps = {q(steps)}",
+        "function Say($m) { Add-Content -Path $steps -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $m) }",
+        f"Say 'update script started; waiting for the app (pid {os.getpid()}) to close'",
         f"Wait-Process -Id {os.getpid()} -Timeout 30",
+        f"if (Get-Process -Id {os.getpid()}) {{ Say 'the app did not close in 30 s: ending it'; Stop-Process -Id {os.getpid()} -Force; Start-Sleep 1 }}",
         f"$exe = {q(exe)}",
+        "$dir = Split-Path $exe",
         "$t = 0",
-        "while (($others = Get-Process IPadDisplay | Where-Object { $_.Path -eq $exe }) -and $t -lt 20) { Start-Sleep 1; $t++ }",
-        "$others | Stop-Process -Force",
-        "Start-Sleep 1",
+        # every program running from the install folder (other copies, ipdenc.exe) keeps files in use
+        "while (($others = Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }) -and $t -lt 20) { Start-Sleep 1; $t++ }",
+        "if ($others) { Say ('still running from the program folder, ending: ' + (($others | ForEach-Object { $_.Name + ' ' + $_.Id }) -join ', ')); $others | Stop-Process -Force; Start-Sleep 1 }",
+        "Say 'running the installer'",
         f"$p = Start-Process -FilePath {q(_ready_path)} -ArgumentList {', '.join(q(a) for a in args)} -PassThru",
+        "if (-not $p) { Say ('the installer did not start: ' + $Error[0]) }",
         "$null = $p.Handle",           # (Windows PowerShell only fills ExitCode if the handle was taken)
-        "$p.WaitForExit()",
+        "if (-not $p.WaitForExit(300000)) { Say 'the installer is still running after 5 minutes: ending it'; $p | Stop-Process -Force }",
+        "Say ('installer exit code: ' + $p.ExitCode)",
         f"Add-Content -Path {q(log)} -Value (\"installer exit code: \" + $p.ExitCode)",
-        "if ($p.ExitCode -ne 0) { Start-Process -FilePath $exe -ArgumentList '--background' }",
+        "Start-Sleep 8",
+        "if (-not (Get-Process | Where-Object { $_.Path -eq $exe })) { Say 'the app is not running: starting it'; Start-Process -FilePath $exe -ArgumentList '--background' } else { Say 'the app is running again' }",
     ])
     script = os.path.join(os.path.dirname(_ready_path), "install.ps1")
     with open(script, "w", encoding="utf-8-sig") as f:
         f.write(ps)
-    subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                      "-WindowStyle", "Hidden", "-File", script],
-                     creationflags=0x00000008 | 0x00000200,   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-                     close_fds=True, cwd=tempfile.gettempdir())
+    # The script must outlive this app. It used to be started DETACHED_PROCESS,
+    # where PowerShell has no console at all and quit before its first line,
+    # so the app closed and nothing ever ran (the "update and restart does
+    # nothing" bug). Now: a hidden console of its own, its own process group,
+    # and out of this app's job if it's in one (a job can end its processes
+    # together), with PowerShell's own output kept in update-ps.log.
+    cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script]
+    out = open(apppaths.data("update-ps.log"), "w", encoding="utf-8")
+    base = 0x08000000 | 0x00000200          # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    with open(steps, "a", encoding="utf-8") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S") + f"  starting the update script ({script})\n")
+    try:
+        subprocess.Popen(cmd, creationflags=base | 0x01000000,   # CREATE_BREAKAWAY_FROM_JOB
+                         stdin=subprocess.DEVNULL, stdout=out, stderr=out, cwd=tempfile.gettempdir())
+    except OSError:                          # the job doesn't allow leaving it
+        subprocess.Popen(cmd, creationflags=base,
+                         stdin=subprocess.DEVNULL, stdout=out, stderr=out, cwd=tempfile.gettempdir())
+    out.close()
     _restart()
     return True
 

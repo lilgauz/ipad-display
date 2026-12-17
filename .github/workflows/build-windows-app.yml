@@ -117,6 +117,49 @@ jobs:
           Get-Process IPadDisplay -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not $ok) { throw "the installed app didn't start" }
 
+      - name: Update test (installed app finds an update, installs it and comes back)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $d = "$env:LOCALAPPDATA\iPad Display"
+          $exe = "$env:LOCALAPPDATA\Programs\iPad Display\IPadDisplay.exe"
+          # A local "GitHub" that offers this same installer as build BUILD+1.
+          New-Item -ItemType Directory -Force upd | Out-Null
+          Copy-Item dist\IPadDisplaySetup.exe upd\
+          python packaging/make_manifests.py host upd/IPadDisplaySetup.exe ([int]$env:BUILD + 1) test ${{ github.sha }} upd/latest.json
+          (Get-Content upd\latest.json -Raw) -replace 'https://github.com/[^"]*/', 'http://127.0.0.1:8899/' | Set-Content upd\latest.json
+          $srv = Start-Process python -ArgumentList '-m','http.server','8899','--directory','upd' -PassThru -WindowStyle Hidden
+          # Start the installed app the way Windows does, pointed at the local manifest.
+          $env:IPD_UPDATE_MANIFEST = 'http://127.0.0.1:8899/latest.json'
+          $env:IPD_UPDATE_FIRST_CHECK = '3'
+          $app = Start-Process $exe -ArgumentList '--background' -PassThru
+          Remove-Item Env:IPD_UPDATE_MANIFEST, Env:IPD_UPDATE_FIRST_CHECK
+          $ready = $false
+          foreach ($i in 1..90) {
+            Start-Sleep 1
+            try { $u = (Invoke-WebRequest http://127.0.0.1:8765/api/updates -UseBasicParsing -TimeoutSec 3).Content | ConvertFrom-Json; if ($u.status -eq 'ready') { $ready = $true; break } } catch {}
+          }
+          Write-Host "update status: $($u | ConvertTo-Json -Compress)"
+          if (-not $ready) { Get-Content "$d\host.log" -Tail 40; throw "the app never got the update ready" }
+          # Same call as tray > Install update.
+          try { Invoke-WebRequest http://127.0.0.1:8765/api/updates -Method Post -ContentType 'application/json' -Body '{"action":"install"}' -UseBasicParsing -TimeoutSec 5 | Out-Null } catch {}
+          $back = $false
+          foreach ($i in 1..120) {
+            Start-Sleep 1
+            $new = Get-Process IPadDisplay -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $app.Id }
+            if ($new -and -not (Get-Process -Id $app.Id -ErrorAction SilentlyContinue)) {
+              try { if ((Invoke-WebRequest http://127.0.0.1:8765/ -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200) { $back = $true; break } } catch {}
+            }
+          }
+          Write-Host "--- update-steps.log"; Get-Content "$d\update-steps.log" -ErrorAction SilentlyContinue
+          Write-Host "--- update-ps.log"; Get-Content "$d\update-ps.log" -ErrorAction SilentlyContinue
+          Write-Host "--- update-install.log (end)"; Get-Content "$d\update-install.log" -Tail 15 -ErrorAction SilentlyContinue
+          Write-Host "--- host.log (end)"; Get-Content "$d\host.log" -Tail 25 -ErrorAction SilentlyContinue
+          Get-Process IPadDisplay -ErrorAction SilentlyContinue | Stop-Process -Force
+          Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+          if (-not $back) { throw "after Install update the app didn't come back" }
+          Write-Host "Update and restart works: old app $($app.Id) closed, new app answered."
+
       - name: Update manifest
         run: python packaging/make_manifests.py host dist/IPadDisplaySetup.exe ${{ env.BUILD }} ${{ env.VERSION }} ${{ github.sha }} dist/latest.json
 
