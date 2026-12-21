@@ -36,6 +36,24 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt "dxcam>=0.3.0" "av>=14" "cryptography>=44" "sympy>=1.14" tzdata "soundcard>=0.4.6" "pystray>=0.19.5" "pyinstaller>=6.16"
 
+      - name: PC sound loads on its own thread
+        shell: python
+        run: |
+          # Loading soundcard after COM was started on the same thread fails ("Error 0x100000001"),
+          # which left the iPad without sound. Two threads, like two connections one after another.
+          import ctypes, os, subprocess, sys, threading
+          sys.path.insert(0, os.getcwd())
+          old = "import ctypes; ctypes.windll.ole32.CoInitializeEx(None, 0); import soundcard"
+          r = subprocess.run([sys.executable, "-c", old], capture_output=True, text=True)
+          print("COM first, then soundcard: exit", r.returncode, [x for x in r.stderr.splitlines() if "Error" in x])
+          import pcaudio
+          got = []
+          for _ in range(2):
+              t = threading.Thread(target=lambda: got.append(pcaudio._load().all_speakers()))
+              t.start(); t.join()
+          print("speakers seen by each thread:", got)
+          assert len(got) == 2, "soundcard didn't load"
+
       - name: Stamp the version
         shell: bash
         run: |

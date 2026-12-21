@@ -21,19 +21,32 @@ import numpy as np
 AVAILABLE = sys.platform == "win32" and importlib.util.find_spec("soundcard") is not None
 
 
-def _record(loop, queue, stop):
-    """Runs on its own thread: loopback-record the default speakers."""
-    try:
-        import ctypes
-        ctypes.windll.ole32.CoInitializeEx(None, 0)       # COM, multithreaded
-    except Exception:
-        pass
+_said = None                  # the last "[sound] stopped" reason printed
+
+
+def _load():
+    """The soundcard module, with COM ready on this thread. The import comes first:
+    soundcard starts COM itself while loading, and takes "already started on this
+    thread" (S_FALSE) for an error, so starting COM before it made every load fail."""
     import soundcard as sc
     try:
+        import ctypes
+        ctypes.windll.ole32.CoInitializeEx(None, 0)       # COM, multithreaded (soundcard only did its first thread)
+    except Exception:
+        pass
+    return sc
+
+
+def _record(loop, queue, stop):
+    """Runs on its own thread: loopback-record the default speakers."""
+    global _said
+    try:
+        sc = _load()
         speaker = sc.default_speaker()
         mic = sc.get_microphone(id=str(speaker.name), include_loopback=True)
-        print(f"[sound] sending '{speaker.name}' to the iPad", flush=True)
         with mic.recorder(samplerate=RATE, channels=CHANNELS, blocksize=BLOCK) as rec:
+            _said = None
+            print(f"[sound] sending '{speaker.name}' to the iPad", flush=True)
             while not stop.is_set():
                 data = rec.record(numframes=BLOCK)          # float32, frames x channels
                 if not data.any():
@@ -41,7 +54,9 @@ def _record(loop, queue, stop):
                 pcm = (np.clip(data, -1.0, 1.0) * 32767).astype("<i2").tobytes()
                 loop.call_soon_threadsafe(_put, queue, pcm)
     except Exception as e:
-        print("[sound] stopped:", e, flush=True)
+        if str(e) != _said:           # (the iPad asks again every 2 s: say it once)
+            _said = str(e)
+            print("[sound] stopped:", e, flush=True)
     finally:
         loop.call_soon_threadsafe(_put, queue, None)
 
