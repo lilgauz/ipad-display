@@ -1336,6 +1336,7 @@ class DeckProfiles:
         self._ctl = False
         self._next_check = 0.0
         self.lock = threading.Lock()
+        self.version = 0             # goes up on every switch: streaming iPads are told at once
 
     @property
     def screen_ctl(self):
@@ -1385,6 +1386,7 @@ class DeckProfiles:
         d["active"] = name
         d.pop("screen_control", None)
         deck.save(d)
+        self.version += 1            # (before the screen goes: a streaming iPad leaves it first)
         print(f"[profile] {name}", flush=True)
         self.apply_screen(prof)
         if enter and prof.get("enter"):
@@ -2061,9 +2063,16 @@ def make_app(cfg):
             last_dims = None
             next_report = time.perf_counter() + REPORT_SECS
             focus_seen = -1
+            deck_seen = DECK.version
             while not ws.closed:
                 await can_send.wait()
                 start = time.perf_counter()
+                if DECK.version != deck_seen:              # switched on the PC (tray, phone, API)
+                    deck_seen = DECK.version
+                    try:
+                        await ws.send_str(json.dumps({"type": "profile", "active": deck.load().get("active")}))
+                    except Exception:
+                        pass
                 if focus.state["version"] != focus_seen:      # app-aware buttons
                     focus_seen = focus.state["version"]
                     try:
