@@ -1388,6 +1388,10 @@
           recording = !!m.on; markRec();
           if (m.error) toast(`Recording: ${m.error}`);
           else if (m.file) toast(`Saved ${m.file} (${m.secs} s) in the recordings folder on the PC`);
+        } else if (m.type === 'profile') {
+          // The profile was switched on the PC (tray, phone, a script) while this
+          // iPad was streaming: the deck only checks for that while it's showing.
+          if (profiles && profiles.active !== m.active && !switching) refreshProfiles();
         } else if (m.type === 'speed') {
           pcSpeed = m; drawHud();
         } else if (m.type === 'pong') {
@@ -3252,6 +3256,9 @@
       if (offline) { offline = false; deckMsg(''); }
       if (JSON.stringify(d) !== JSON.stringify(profiles)) { profiles = d; applyProfile(); }
     } catch (e) { offline = true; deckMsg('Can\'t reach the PC. Trying again…'); }
+  }
+  async function refreshProfiles() {
+    try { profiles = await api('profiles'); applyProfile(); } catch (e) { /* the deck's own check retries */ }
   }
   async function switchTo(name) {
     const target = prof(name);
