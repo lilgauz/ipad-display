@@ -15,7 +15,7 @@ selftest-report.json next to this file.
   6. Live tiles: GPU, CPU temperature, now playing
 
 Options: --quick (shorter runs), --port N, --seconds N (stream test length),
---only stream,stress,... (run some sections)."""
+--only stream,stress,profile,... (run some sections)."""
 import argparse
 import asyncio
 import ctypes
@@ -835,6 +835,109 @@ def section_tiles(base):
            (o.get("error") or "not open (open OBS and turn on Tools > WebSocket Server Settings to test)"))
 
 
+# ---------------------------------------------------------------- 7. profile switch
+async def _switch_and_watch(base, off, on, watch):
+    """Keep a viewer connected (reconnecting like the iPad does) while the profile goes
+    to `off` (screen removed) and back to `on` (screen added again), with motion on the
+    screen once it's back. Returns the frame times seen after the screen came back."""
+    import aiohttp
+    times, state = [], {"on_at": None, "stop": False, "errors": []}
+
+    async def viewer(http):
+        while not state["stop"]:
+            try:
+                async with http.ws_connect(base.replace("http", "ws") + "/ws?monitor=auto&mode=wired&fps=60&video=1",
+                                           max_msg_size=64 << 20) as ws:
+                    while not state["stop"]:
+                        try:
+                            msg = await ws.receive(timeout=0.5)
+                        except asyncio.TimeoutError:
+                            continue
+                        if msg.type == aiohttp.WSMsgType.BINARY:
+                            seq = int.from_bytes(msg.data[:4], "little")
+                            await ws.send_str(json.dumps({"t": "ack", "seq": seq}))
+                            if state["on_at"] is not None:
+                                times.append(time.perf_counter())
+                        elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                            break
+            except Exception as e:
+                state["errors"].append(str(e))
+            await asyncio.sleep(0.5)
+
+    async def switch(http, name):
+        async with http.post(base + "/api/profile", data=json.dumps({"name": name, "enter": False}),
+                             timeout=aiohttp.ClientTimeout(total=60)) as r:
+            if r.status != 200:
+                raise RuntimeError(f"switching to {name} gave HTTP {r.status}")
+
+    loop = asyncio.get_running_loop()
+    mp = None
+    async with aiohttp.ClientSession() as http:
+        task = asyncio.create_task(viewer(http))
+        try:
+            await asyncio.sleep(2.0)
+            await switch(http, off)
+            await asyncio.sleep(4.0)
+            await switch(http, on)
+            mon, t_end = None, time.perf_counter() + 15
+            while mon is None and time.perf_counter() < t_end:
+                scr = await loop.run_in_executor(None, get_screens)
+                mon = next((x for x in scr if x["kind"] == "ipad"), None)
+                if mon is None:
+                    await asyncio.sleep(0.5)
+            if mon is None:
+                return None, None, "the iPad's screen didn't come back within 15 s"
+            mp = start_motion(mon, watch + 4)
+            await asyncio.sleep(1.0)
+            state["on_at"] = time.perf_counter()
+            await asyncio.sleep(watch)
+            state["stop"] = True
+            await asyncio.wait_for(task, 3)
+        finally:
+            state["stop"] = True
+            task.cancel()
+            if mp:
+                mp.kill()
+    return times, state["on_at"], drawn_fps(mp)
+
+
+def section_profile_switch(base):
+    say("\n7. Switching profiles while the iPad watches (screen off, then on again)")
+    with urllib.request.urlopen(base + "/api/profiles", timeout=5) as r:
+        d = json.load(r)
+    profs, active = d.get("profiles") or [], d.get("active")
+    off = next((p["name"] for p in profs if p.get("screen") is False), None)
+    on = next((p["name"] for p in profs if p.get("name") == active and p.get("screen") is not False), None) \
+        or next((p["name"] for p in profs if p.get("screen") is not False), None)
+    if not off or not on:
+        result("picture comes back after a profile switch", None,
+               "needs one profile that turns the iPad's screen off (like Gaming) and one that shows it (like Work)")
+        return
+    say(f"  {on} -> {off} -> {on} (the profiles' own start-up steps are skipped)")
+    watch = 6
+    try:
+        times, on_at, drawn = asyncio.run(_switch_and_watch(base, off, on, watch))
+    finally:
+        if active and active != on:
+            try:
+                urllib.request.urlopen(urllib.request.Request(
+                    base + "/api/profile", data=json.dumps({"name": active, "enter": False}).encode(),
+                    method="POST", headers={"Content-Type": "application/json"}), timeout=60).read()
+            except Exception as e:
+                say(f"  (couldn't switch back to {active}: {e})")
+    if times is None:
+        result("picture comes back after a profile switch", False, drawn)
+        return
+    fps = len(times) / watch
+    first = round((times[0] - on_at) * 1000) if times else None
+    REPORT["sections"]["profile_switch"] = {"off": off, "on": on, "fps": round(fps, 1),
+                                           "first_frame_ms": first, "drawn_fps": drawn}
+    result("picture comes back after a profile switch", fps >= 20 or keeps_up(fps, drawn, 20),
+           f"{fps:.0f} fps in the {watch} s after the screen came back"
+           + (f" (the test window drew {drawn:.0f})" if drawn else "")
+           + (f", first frame after {first} ms" if first is not None else ", no frames at all"))
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -862,7 +965,8 @@ def main():
     pid = host_pid(a.port)
     proc = Proc(pid)
     REPORT["host_pid"] = pid
-    steps = [("pc", section_pc), ("screens", None), ("bench", None), ("stream", None), ("stress", None), ("tiles", None)]
+    steps = [("pc", section_pc), ("screens", None), ("bench", None), ("stream", None), ("stress", None), ("tiles", None),
+             ("profile", None)]
     scr = []
     for name, _ in steps:
         if not want(name):
@@ -881,6 +985,8 @@ def main():
                 asyncio.run(stress(base, proc))
             elif name == "tiles" and host_ok:
                 section_tiles(base)
+            elif name == "profile" and host_ok:
+                section_profile_switch(base)
         except Exception as e:
             result(f"section {name} ran", False, f"{e}\n{traceback.format_exc()}")
     fails = [r for r in REPORT["results"] if r["result"] == "FAIL"]
