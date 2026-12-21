@@ -432,6 +432,54 @@ def tiles_to_rects(mask):
 # --------------------------------------------------------------------------
 # One streaming session (capture thread state)
 # --------------------------------------------------------------------------
+class _CamGone(Exception):
+    """This screen's camera can't be repaired in place: the screen was removed (a
+    profile switch turns the iPad's screen off and on, and Windows brings it back as a
+    new display), or its duplicator was released under it. The grabber stops with
+    this error, and the viewers open the screen again with a fresh camera."""
+
+
+RECOVER_SECS = 3.0      # longest dxcam may spend reconnecting a camera to its screen
+
+
+def _cam_dead(cam):
+    """True if the camera can never give a frame again (released, or its duplicator is gone)."""
+    try:
+        if cam.is_released:
+            return True
+        dup = getattr(cam._duplicator, "duplicator", True)
+        return dup is None or not dup
+    except Exception:
+        return False
+
+
+def _bound_recovery(cam, grabber):
+    """dxcam reconnects a camera to its screen with a loop that never gives up while
+    Windows reports the screen as "in transition". When the screen was removed for
+    good, that loop held the grabber thread forever: no error, no frames, 0 fps until
+    a restart. Cap it at RECOVER_SECS (and stop at once when the grabber is stopping)
+    by raising _CamGone from the step it repeats on every try."""
+    try:
+        rec = cam._display_recovery
+        release, handle = rec._release_resources, rec.handle
+    except AttributeError:
+        return                                  # a different dxcam: leave it alone
+    until = [None]
+
+    def release_bounded():
+        if grabber.stopping or (until[0] is not None and time.monotonic() > until[0]):
+            raise _CamGone("the screen didn't come back")
+        release()
+
+    def handle_bounded(**kw):
+        until[0] = time.monotonic() + RECOVER_SECS
+        try:
+            return handle(**kw)
+        finally:
+            until[0] = None
+    rec._release_resources, rec.handle = release_bounded, handle_bounded
+
+
 class _Grabber(threading.Thread):
     """Copies frames off the GPU on its own thread, so the next frame is being
     fetched while the previous one is compared and encoded. Only this thread
@@ -455,6 +503,7 @@ class _Grabber(threading.Thread):
         self.dirty = None          # dxdirty.DirtyGrab: copies only what changed into one frame
         self.hist = []             # (frame number, changed rects or None for all) of recent frames
         self.origin = None         # the screen's top-left on the desktop (for spotting a painted-in pointer)
+        _bound_recovery(cam, self)
 
     @property
     def cursor_in_frame(self):
@@ -479,8 +528,8 @@ class _Grabber(threading.Thread):
         except dxdirty.ScreenChanged:
             raise
         except Exception as e:
-            if type(e).__name__ == "COMError":
-                raise                         # a DXGI error: run() reconnects to the screen and carries on
+            if type(e).__name__ == "COMError" or isinstance(e, _CamGone) or _cam_dead(self.cam):
+                raise                         # a DXGI error or a dead camera: run() reconnects or gives up
             # anything else unexpected: plain dxcam grabs from now on
             print(f"[capture] copying only what changed stopped working ({type(e).__name__}: {e}); "
                   "copying the whole screen instead.", flush=True)
@@ -493,7 +542,7 @@ class _Grabber(threading.Thread):
         recovery) instead of giving up: giving up drops every viewer to GDI capture,
         which takes 45 ms to 2 s a frame on the iPad's virtual screen. Up to 5 times in
         30 s; past that (or if the screen itself changed) the error goes to the viewers."""
-        if isinstance(e, dxdirty.ScreenChanged) or self.stopping:
+        if isinstance(e, (dxdirty.ScreenChanged, _CamGone)) or self.stopping or self.cam.is_released:
             return False
         now = time.monotonic()
         self._recoveries = [t for t in getattr(self, "_recoveries", []) if now - t < 30] + [now]
@@ -505,6 +554,8 @@ class _Grabber(threading.Thread):
         try:
             time.sleep(0.02)
             fix()
+            if _cam_dead(self.cam):
+                return False                  # (the plain grab would return nothing forever)
             if (int(self.cam.width), int(self.cam.height)) != (w, h):
                 return False                  # the screen changed size: the viewers reopen it
             try:
@@ -540,6 +591,8 @@ class _Grabber(threading.Thread):
                         f, rects = self._grab_dirty()
                     else:
                         f = self.cam.grab(new_frame_only=True)
+                    if f is None and _cam_dead(self.cam):
+                        raise _CamGone("the screen's capture stopped")
                 except Exception as e:      # display mode changed, driver reset, ...
                     if self._recover(e):
                         continue
@@ -621,6 +674,20 @@ def _grabber_get(key, open_cam):
         _GRABBERS[key] = g
     g.refs += 1
     return g
+
+
+def _new_cam(fac, d, o):
+    """A new dxcam camera for screen (d, o). dxcam hands back the camera it made
+    earlier for the same numbers if that one isn't released yet, and a grabber that
+    is still stopping (stuck reconnecting to a screen that was removed) can be holding
+    it: the new grabber then shared a camera the old one released under it. No live
+    grabber has this screen (that's why one is being made), so forget any old one."""
+    try:
+        for k in [k for k in list(fac._camera_instances.keys()) if tuple(k[:2]) == (d, o)]:
+            fac._camera_instances.pop(k, None)
+    except Exception:
+        pass
+    return dxcam.create(device_idx=d, output_idx=o, output_color="BGRA", processor_backend="numpy")
 
 
 def _grabber_put(g):
@@ -793,8 +860,7 @@ class Session:
                     return
                 d, o = found
                 self._note_card(fac, d)
-                self.grab = _grabber_get((d, o), lambda: dxcam.create(
-                    device_idx=d, output_idx=o, output_color="BGRA", processor_backend="numpy"))
+                self.grab = _grabber_get((d, o), lambda: _new_cam(fac, d, o))
             self.grab_seq, self.grab_cap = self.grab.seq, self.grab.cap_total
             self.grab.origin = (self.mon["left"], self.mon["top"])
             self.grab.gap = min(self.grab.gap, 1.0 / self.max_fps - 0.002)
@@ -1435,9 +1501,10 @@ def make_app(cfg):
         if not authorized(request):
             return web.json_response({"error": "bad pin"}, status=403)
         try:
-            name = (await request.json())["name"]
-            data = await asyncio.get_running_loop().run_in_executor(None, DECK.switch, name)
-        except (ValueError, KeyError, TypeError) as e:
+            body = await request.json()
+            name, enter = body["name"], body.get("enter", True) is not False
+            data = await asyncio.get_running_loop().run_in_executor(None, DECK.switch, name, enter)
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
             return web.json_response({"error": str(e)}, status=400)
         DECK_JSON.clear()
         return web.json_response(data)
